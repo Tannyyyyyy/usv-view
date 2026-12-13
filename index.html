@@ -338,6 +338,7 @@ dialog::backdrop { background: rgba(2,6,12,.7); }
 
   <div id="mapWrap">
     <div id="map" aria-label="Nautical chart"></div>
+    <div class="map-ctl" style="top: 10px; left: 54px;"><span id="noFix" class="badge b-warn" style="display: none; background: #0b1220;">No GPS fix</span></div>
     <div class="map-ctl tr" id="layerBtns">
       <button class="mbtn" data-layer="nautical">Nautical</button>
       <button class="mbtn on" data-layer="satellite">Satellite</button>
@@ -1206,7 +1207,8 @@ function openWs(url) {
 }
 // Viewer link: MQTT over WebSocket. ws becomes a stand-in with readyState and send, so the rest works unchanged.
 function viewConnect() {
-  wantWs = true; ws = { readyState: WebSocket.CONNECTING, send() {} }; refreshHeader();
+  wantWs = true; resetVessel();  // also takes the boat icon off its start spot until a real fix arrives
+  ws = { readyState: WebSocket.CONNECTING, send() {} }; refreshHeader();
   const lib = document.createElement('script');
   lib.src = 'https://unpkg.com/mqtt@5.15.0/dist/mqtt.min.js';
   lib.onerror = () => log('ERR', 'Could not load the MQTT library from unpkg.com: check the internet, then reload.');
@@ -1462,6 +1464,9 @@ function refreshHeader() {
   else [t, c] = [`${rxTimes.length.toFixed(1)} Hz · ${age < 10000 ? Math.round(age) + ' ms' : Math.round(age / 1000) + ' s'}`,
                  age <= 1500 ? 'b-ok' : age <= 5000 ? 'b-warn' : 'b-off'];
   const hb = $('linkHealth'); hb.textContent = t; hb.className = 'badge ' + c;
+  const nf = $('noFix');  // the vessel reports no position: say so, never leave a guessed boat on the chart
+  nf.style.display = live && !sim && T.fix === false ? '' : 'none';
+  nf.textContent = lastPos ? 'No GPS fix · boat shown at its last known position' : 'No GPS fix · position unknown';
   $('btnSim').classList.toggle('on', !!sim); $('btnSim').setAttribute('aria-pressed', !!sim);
   $('btnLive').classList.toggle('on', wantWs); $('btnLive').setAttribute('aria-pressed', wantWs);
   $('wsUrl').disabled = wantWs;
