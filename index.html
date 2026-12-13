@@ -1,0 +1,1652 @@
+<!doctype html>
+<meta charset="utf-8">
+<script>if (!location.hash) location.hash = '#view=usv-080ee55c494c';  // usv-view.html: index.html opened as the colleagues' view</script>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>USV Ground Control</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<!--
+  USV Ground Control Station, one file. Open it from disk, or let Node-RED serve it:
+  node-red -u <this folder>\node-red  ->  http://localhost:1880/
+  WebSocket: ws://localhost:1880/ws/ship-telemetry. Message formats: header button "Protocol".
+  Add #selftest to the URL to run the logic checks into the console panel.
+-->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Barlow:wght@400;500;600&family=JetBrains+Mono:wght@400;500;700&display=swap">
+<script src="https://cdn.tailwindcss.com/3.4.17"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
+<style>
+/* Layout: header strip over three columns, command | chart | instruments. One screen on desktop, stacked on phones. */
+:root {
+  --bg: #080d14; --panel: #0f172a; --well: #0b1220; --edge: #1e293b; --edge-hi: #334155;
+  --ink: #cbd5e1; --ink-hi: #f1f5f9; --mute: #64748b;
+  --cy: #06b6d4; --em: #10b981; --am: #f59e0b; --cr: #ef4444;
+  --sky: #0c3a4a; --ground: #3a2a12;
+  --f-label: "Barlow Condensed", "Arial Narrow", sans-serif;
+  --f-body: "Barlow", system-ui, sans-serif;
+  --f-num: "JetBrains Mono", ui-monospace, Consolas, monospace;
+  color-scheme: dark;
+}
+html, body { height: 100%; }
+body {
+  margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.4 var(--f-body);
+  display: flex; flex-direction: column;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 0 12px; box-sizing: border-box;
+}
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+:focus-visible { outline: 2px solid var(--cy); outline-offset: 2px; }
+.num, .ro-v, input.inp, .console { font-family: var(--f-num); font-variant-numeric: tabular-nums; }
+
+/* ---- header ---- */
+.hdr { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding: 10px 0; border-bottom: 1px solid var(--edge); }
+.brand { display: flex; align-items: center; gap: 10px; }
+.brand-t { font: 700 18px/1 var(--f-label); letter-spacing: .16em; color: var(--ink-hi); }
+.brand-s { font: 500 11px/1.2 var(--f-label); letter-spacing: .12em; color: var(--mute); text-transform: uppercase; margin-top: 3px; }
+.badge, .chip { font: 700 12px/1 var(--f-label); letter-spacing: .14em; padding: 6px 10px; border: 1px solid; border-radius: 2px; white-space: nowrap; }
+.b-ok { color: var(--em); border-color: var(--em); background: color-mix(in srgb, var(--em) 12%, transparent); }
+.b-warn { color: var(--am); border-color: var(--am); background: color-mix(in srgb, var(--am) 10%, transparent); }
+.b-off { color: var(--cr); border-color: color-mix(in srgb, var(--cr) 60%, transparent); }
+.b-pulse { animation: pulse 1.2s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .45; } }
+.chip { color: var(--mute); border-color: var(--edge-hi); }
+.chip.is-armed { color: var(--bg); background: var(--em); border-color: var(--em); }
+.chip.is-live { color: var(--cy); border-color: var(--cy); }
+.seg { display: inline-flex; border: 1px solid var(--edge-hi); border-radius: 2px; }
+.seg .btn { border: 0; border-radius: 0; }
+.seg .btn + .btn { border-left: 1px solid var(--edge-hi); }
+#linkHealth { font-family: var(--f-num); letter-spacing: .02em; min-width: 132px; text-align: center; }
+.rec-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--cr); margin-right: 7px; vertical-align: 1px; }
+.btn-rec.is-rec { color: #fff; background: var(--cr); border-color: var(--cr); }
+.btn-rec.is-rec:hover:not(:disabled) { color: #fff; border-color: #fff; }
+.btn-rec.is-rec .rec-dot { background: #fff; animation: pulse 1s ease-in-out infinite; }
+.inp { background: var(--well); border: 1px solid var(--edge-hi); color: var(--ink-hi); padding: 7px 10px; font-size: 12px; border-radius: 2px; min-width: 0; }
+
+/* ---- buttons ---- */
+.btn { font: 600 13px/1 var(--f-label); letter-spacing: .12em; text-transform: uppercase; color: var(--ink-hi);
+  background: var(--well); border: 1px solid var(--edge-hi); padding: 9px 12px; border-radius: 2px; cursor: pointer; white-space: nowrap; }
+.btn:hover:not(:disabled) { border-color: var(--cy); color: var(--cy); }
+.btn:disabled { opacity: .35; cursor: not-allowed; }
+.btn.on { color: var(--bg); background: var(--cy); border-color: var(--cy); }
+.btn-arm.is-armed { color: var(--bg); background: var(--em); border-color: var(--em); }
+.btn-arm.is-armed:hover { color: var(--bg); border-color: var(--ink-hi); }
+.btn.is-pending { border-color: var(--am); color: var(--am); }
+#spSec.is-overridden label, #spSec.is-overridden input[type=range] { opacity: .35; }
+/* E-STOP: pinned to the top of the command panel while it scrolls; a fixed bottom bar on narrow screens */
+.estop-dock { position: sticky; top: 0; z-index: 5; padding: 12px 14px; background: var(--panel); border-bottom: 1px solid var(--edge); }
+.estop { display: grid; gap: 5px; width: 100%; padding: 14px 10px; cursor: pointer; border-radius: 3px; white-space: nowrap;
+  color: #fff; background: var(--cr); border: 2px solid #fca5a5; font: 700 24px/1 var(--f-label); letter-spacing: .14em;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--cr) 25%, transparent), inset 0 -4px 0 rgba(0,0,0,.25); }
+.estop span { font: 600 11px/1.2 var(--f-label); letter-spacing: .12em; opacity: .9; }
+.estop:hover { filter: brightness(1.1); }
+.estop.flash { animation: flash .6s steps(2) 1; }
+@keyframes flash { 50% { background: #fff; color: var(--cr); } }
+
+/* ---- panels ---- */
+#app { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; padding-top: 12px; }
+.panel { background: var(--panel); border: 1px solid var(--edge); border-radius: 3px; min-width: 0; }
+.sec { display: grid; gap: 10px; padding: 12px 14px; border-bottom: 1px solid var(--edge); }
+.sec:last-child { border-bottom: 0; }
+.sec-h { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0;
+  font: 600 12px/1 var(--f-label); letter-spacing: .16em; text-transform: uppercase; color: var(--mute); }
+.hint { margin: 0; font-size: 12px; color: var(--mute); }
+.ro { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.ro-k { font: 500 12px/1.2 var(--f-label); letter-spacing: .1em; text-transform: uppercase; color: var(--mute); }
+.ro-v { font-size: 14px; color: var(--ink-hi); white-space: nowrap; }
+.ro-v small { color: var(--mute); font-size: 11px; }
+.ro-v.cy { color: var(--cy); } .ro-v.am { color: var(--am); }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 16px; }
+.big3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; text-align: center; }
+.big3 .k { font: 600 11px/1 var(--f-label); letter-spacing: .14em; color: var(--mute); }
+.big3 .v { font: 500 20px/1.2 var(--f-num); font-variant-numeric: tabular-nums; }
+.tag { font: 600 11px/1 var(--f-label); letter-spacing: .1em; padding: 3px 6px; border: 1px solid var(--edge-hi); color: var(--mute); border-radius: 2px; }
+.tag-ok { color: var(--em); border-color: var(--em); }
+.tag-warn { color: var(--am); border-color: var(--am); }
+.tag-bad { color: var(--cr); border-color: var(--cr); }
+input[type=range] { width: 100%; accent-color: var(--cy); }
+input[type=checkbox] { accent-color: var(--cy); }
+
+/* mission list */
+.wp-list { display: grid; gap: 2px; max-height: 190px; overflow-y: auto; }
+.wp-row { display: grid; grid-template-columns: 44px 52px 1fr 24px; align-items: center; gap: 6px; padding: 4px 6px;
+  font: 12px/1.2 var(--f-num); font-variant-numeric: tabular-nums; background: var(--well); border-left: 2px solid var(--edge-hi); }
+.wp-row.is-active { border-left-color: var(--am); color: var(--am); }
+.wp-n { color: var(--cy); font-weight: 700; }
+.wp-row.is-active .wp-n { color: var(--am); }
+.wp-del { color: var(--mute); background: none; border: 0; cursor: pointer; font-size: 16px; line-height: 1; }
+.wp-del:hover { color: var(--cr); }
+
+/* instruments */
+.compass { position: relative; width: min(100%, 210px); aspect-ratio: 1; margin: 0 auto; }
+.compass svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+#roseLayer { transition: transform .15s linear; }
+.tk { stroke: var(--mute); stroke-width: 1; }
+.tk-major { stroke: var(--ink); stroke-width: 2; }
+.tl { fill: var(--ink); font: 600 13px var(--f-label); text-anchor: middle; dominant-baseline: central; }
+.tl-card { fill: var(--ink-hi); font-size: 17px; }
+.tl-n { fill: var(--cr); }
+.rudder { position: relative; height: 14px; background: var(--well); border: 1px solid var(--edge-hi); }
+.rudder::before { content: ""; position: absolute; left: 50%; top: -3px; bottom: -3px; width: 1px; background: var(--ink); }
+#rudFill { position: absolute; top: 2px; bottom: 2px; transition: left .1s linear, width .1s linear; }
+.rud-scale { display: flex; justify-content: space-between; font: 600 11px/1 var(--f-label); letter-spacing: .1em; color: var(--mute); margin-top: 4px; }
+.rud-scale .p { color: var(--cr); } .rud-scale .s { color: var(--em); }
+.adi { width: 96px; height: 96px; flex: none; }
+
+/* console */
+.console { height: 230px; overflow-y: auto; font-size: 11px; line-height: 1.45; background: var(--well); border: 1px solid var(--edge);
+  padding: 6px 8px; white-space: pre-wrap; word-break: break-all; }
+.log-tx { color: var(--cy); } .log-rx { color: #94a3b8; } .log-ack { color: var(--em); }
+.log-err { color: var(--cr); } .log-sys { color: var(--am); }
+
+/* ---- map ---- */
+#mapWrap { position: relative; order: -1; height: 62vh; min-height: 320px; border: 1px solid var(--edge); border-radius: 3px; overflow: hidden; }
+#map { position: absolute; inset: 0; background-color: #0a1220;
+  background-image: linear-gradient(var(--edge) 1px, transparent 1px), linear-gradient(90deg, var(--edge) 1px, transparent 1px);
+  background-size: 64px 64px; }
+.map-ctl { position: absolute; z-index: 1000; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.map-ctl.tr { top: 10px; right: 10px; }
+.map-ctl.bl { bottom: 24px; left: 10px; right: 10px; pointer-events: none; }  /* clear of the attribution line */
+.map-ctl.bl > * { pointer-events: auto; }
+.mbtn, .msel { font: 600 12px/1 var(--f-label); letter-spacing: .1em; text-transform: uppercase; color: var(--ink);
+  background: color-mix(in srgb, var(--panel) 88%, transparent); border: 1px solid var(--edge-hi); padding: 7px 9px; border-radius: 2px; cursor: pointer; }
+.mbtn:hover:not(:disabled) { border-color: var(--cy); }
+.mbtn:disabled { opacity: .35; cursor: not-allowed; }
+.sec-h .mbtn { padding: 4px 7px; font-size: 11px; }
+.trace { display: block; width: 100%; height: 176px; touch-action: none; }
+.mbtn.on { color: var(--bg); background: var(--cy); border-color: var(--cy); }
+.mbtn.is-nokey { border-style: dashed; }
+/* Google Maps logo: 18 px tall (policy 16-19), clear of the attribution line below it */
+#gLogo { position: absolute; z-index: 1000; right: 10px; bottom: 28px; height: 18px; width: auto; pointer-events: none; }
+.msel select { background: transparent; color: var(--ink-hi); border: 0; font: inherit; margin-left: 4px; }
+.msel option { background: var(--panel); }
+
+@media (max-width: 1023px) {
+  .estop-dock { position: fixed; top: auto; left: 0; right: 0; bottom: 0; z-index: 2000; border: 0; border-top: 1px solid var(--edge-hi);
+    padding: 8px max(16px, env(safe-area-inset-right, 0px)) calc(8px + env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px)); }
+  .estop { padding: 10px; font-size: 21px; }
+  body { padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
+}
+@media (min-width: 1024px) {
+  body { overflow: hidden; }
+  #app { display: grid; grid-template-columns: 300px minmax(0, 1fr) 340px; }
+  #app > .panel { overflow-y: auto; }
+  #mapWrap { order: 0; height: auto; min-height: 0; }
+}
+
+/* ---- leaflet 1.9.4 core rules (inlined: the published page may not load stylesheets from CDNs) ---- */
+.leaflet-pane, .leaflet-tile, .leaflet-marker-icon, .leaflet-marker-shadow, .leaflet-tile-container, .leaflet-pane > svg,
+.leaflet-pane > canvas, .leaflet-zoom-box, .leaflet-image-layer, .leaflet-layer { position: absolute; left: 0; top: 0; }
+.leaflet-container { overflow: hidden; -webkit-tap-highlight-color: transparent; font: 12px/1.5 var(--f-body); outline-offset: 1px; }
+.leaflet-tile, .leaflet-marker-icon, .leaflet-marker-shadow { user-select: none; -webkit-user-drag: none; }
+.leaflet-tile::selection { background: transparent; }
+.leaflet-marker-icon, .leaflet-marker-shadow { display: block; }
+.leaflet-container .leaflet-overlay-pane svg { max-width: none !important; max-height: none !important; }
+.leaflet-container .leaflet-marker-pane img, .leaflet-container .leaflet-tile-pane img, .leaflet-container img.leaflet-image-layer,
+.leaflet-container .leaflet-tile { max-width: none !important; max-height: none !important; width: auto; padding: 0; }
+.leaflet-container img.leaflet-tile { mix-blend-mode: plus-lighter; }
+.leaflet-container.leaflet-touch-zoom { touch-action: pan-x pan-y; }
+.leaflet-container.leaflet-touch-drag { touch-action: none; touch-action: pinch-zoom; }
+.leaflet-container.leaflet-touch-drag.leaflet-touch-zoom { touch-action: none; }
+.leaflet-tile { filter: inherit; visibility: hidden; }
+.leaflet-tile-loaded { visibility: inherit; }
+.leaflet-zoom-box { width: 0; height: 0; z-index: 800; border: 2px dotted var(--cy); background: rgba(6,182,212,.1); }
+.leaflet-pane { z-index: 400; }
+.leaflet-tile-pane { z-index: 200; } .leaflet-overlay-pane { z-index: 400; } .leaflet-shadow-pane { z-index: 500; }
+.leaflet-marker-pane { z-index: 600; } .leaflet-tooltip-pane { z-index: 650; } .leaflet-popup-pane { z-index: 700; }
+.leaflet-map-pane canvas { z-index: 100; } .leaflet-map-pane svg { z-index: 200; }
+.leaflet-control { position: relative; z-index: 800; pointer-events: auto; float: left; clear: both; }
+.leaflet-top, .leaflet-bottom { position: absolute; z-index: 1000; pointer-events: none; }
+.leaflet-top { top: 0; } .leaflet-right { right: 0; } .leaflet-bottom { bottom: 0; } .leaflet-left { left: 0; }
+.leaflet-right .leaflet-control { float: right; margin-right: 10px; }
+.leaflet-top .leaflet-control { margin-top: 10px; } .leaflet-bottom .leaflet-control { margin-bottom: 10px; }
+.leaflet-left .leaflet-control { margin-left: 10px; }
+.leaflet-zoom-animated { transform-origin: 0 0; }
+svg.leaflet-zoom-animated { will-change: transform; }
+.leaflet-zoom-anim .leaflet-zoom-animated { transition: transform .25s cubic-bezier(0,0,.25,1); }
+.leaflet-zoom-anim .leaflet-tile, .leaflet-pan-anim .leaflet-tile { transition: none; }
+.leaflet-zoom-anim .leaflet-zoom-hide { visibility: hidden; }
+.leaflet-interactive { cursor: pointer; }
+.leaflet-grab { cursor: grab; }
+.leaflet-crosshair, .leaflet-crosshair .leaflet-interactive { cursor: crosshair; }
+.leaflet-control { cursor: auto; }
+.leaflet-dragging .leaflet-grab, .leaflet-dragging .leaflet-grab .leaflet-interactive, .leaflet-dragging .leaflet-marker-draggable { cursor: grabbing; }
+.leaflet-marker-icon, .leaflet-marker-shadow, .leaflet-image-layer, .leaflet-pane > svg path, .leaflet-tile-container { pointer-events: none; }
+.leaflet-marker-icon.leaflet-interactive, .leaflet-image-layer.leaflet-interactive, .leaflet-pane > svg path.leaflet-interactive { pointer-events: auto; }
+.leaflet-bar { border: 1px solid var(--edge-hi); border-radius: 2px; }
+.leaflet-bar a { display: block; width: 30px; height: 30px; line-height: 30px; text-align: center; text-decoration: none;
+  background: var(--panel); color: var(--ink-hi); border-bottom: 1px solid var(--edge-hi); font: 700 18px/30px var(--f-num); }
+.leaflet-bar a:last-child { border-bottom: 0; }
+.leaflet-bar a:hover { color: var(--cy); }
+.leaflet-bar a.leaflet-disabled { color: var(--mute); cursor: default; }
+.leaflet-container .leaflet-control-attribution { margin: 0; padding: 0 5px; background: rgba(8,13,20,.75); color: var(--mute); font-size: 10px; }
+.leaflet-control-attribution a { color: var(--ink); text-decoration: none; }
+.leaflet-attribution-flag { display: none !important; }
+
+/* map markers */
+.ship-icon, .home-icon, .wp-icon, .leg-icon { background: none; border: 0; }
+.ship-rot { width: 56px; height: 56px; transition: transform .12s linear; }
+.ship-icon.leaflet-marker-draggable { cursor: grab; }
+.home-icon span { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; border: 2px solid var(--am);
+  background: var(--bg); color: var(--am); font: 700 12px/1 var(--f-label); }
+.wp-icon span { display: block; padding: 3px 5px; background: var(--panel); border: 1px solid var(--cy); color: var(--cy);
+  font: 700 11px/1 var(--f-num); text-align: center; border-radius: 2px; cursor: grab; box-shadow: 0 1px 4px rgba(0,0,0,.6); }
+.wp-icon.is-active span { background: var(--am); border-color: var(--am); color: var(--bg); }
+.leg-icon span { position: absolute; transform: translate(-50%, -50%); white-space: nowrap; padding: 1px 4px;
+  background: rgba(8,13,20,.8); color: var(--ink); font: 10px/1.3 var(--f-num); border-radius: 2px; }
+.leg-icon.guide span { background: var(--am); color: var(--bg); font-weight: 700; padding: 2px 5px; }
+.fence-v { background: var(--em); border: 2px solid var(--bg); border-radius: 2px; cursor: grab; }
+.wp-icon.is-bad span { background: var(--cr); border-color: var(--cr); color: #fff; }
+.issues { color: var(--cr); display: grid; gap: 2px; }
+#clickMode .mbtn { border-radius: 0; }
+#clickMode .mbtn + .mbtn { border-left: 0; }
+
+dialog { background: var(--panel); color: var(--ink); border: 1px solid var(--edge-hi); border-radius: 3px; padding: 0;
+  width: min(820px, calc(100vw - 32px)); max-height: calc(100vh - 48px); }
+dialog::backdrop { background: rgba(2,6,12,.7); }
+.proto { padding: 18px 20px; display: grid; gap: 14px; }
+.proto h3 { margin: 0; font: 700 16px/1 var(--f-label); letter-spacing: .14em; color: var(--ink-hi); text-transform: uppercase; }
+.proto table { border-collapse: collapse; width: 100%; font-size: 12px; }
+.proto td, .proto th { border-bottom: 1px solid var(--edge); padding: 6px 8px; text-align: left; vertical-align: top; }
+.proto th { font: 600 11px/1 var(--f-label); letter-spacing: .12em; color: var(--mute); text-transform: uppercase; }
+.proto code, .proto pre { font: 12px/1.45 var(--f-num); color: var(--cy); }
+.proto pre { margin: 0; background: var(--well); border: 1px solid var(--edge); padding: 10px; overflow-x: auto; white-space: pre; }
+.tbl-wrap { overflow-x: auto; }
+
+@media (prefers-reduced-motion: reduce) {
+  #roseLayer, .ship-rot, #rudFill { transition: none; }
+  .b-pulse, .estop.flash { animation: none; }
+}
+.viewer .pilot { display: none !important; }
+.viewer-only { display: none; }
+.viewer .viewer-only { display: block; margin: 10px 2px 0; }
+</style>
+
+<header class="hdr">
+  <div class="brand">
+    <svg width="30" height="30" viewBox="-15 -15 30 30" aria-hidden="true"><circle r="13" fill="none" stroke="#06b6d4" stroke-width="1.5"/><path d="M0,-9 L5,-2 L5,8 L-5,8 L-5,-2 Z" fill="#06b6d4" fill-opacity=".25" stroke="#06b6d4" stroke-width="1.5"/></svg>
+    <div><div class="brand-t">USV GROUND CONTROL</div><div class="brand-s">Surface vessel · Node-RED link</div></div>
+  </div>
+  <span id="armChip" class="chip">ARM --</span>
+  <span id="modeChip" class="chip">MODE --</span>
+  <div class="flex items-center grow min-w-0 pilot" style="flex-basis: 220px;">
+    <label for="wsUrl" class="sr-only">Node-RED WebSocket URL</label>
+    <input id="wsUrl" class="inp grow" value="ws://localhost:1880/ws/ship-telemetry" spellcheck="false" autocomplete="off" title="Node-RED WebSocket used by LIVE WS">
+  </div>
+  <div class="seg pilot" role="group" aria-label="Telemetry source">
+    <button id="btnSim" class="btn" aria-pressed="false" title="Built-in closed-loop vessel simulator">Simulator</button>
+    <button id="btnLive" class="btn" aria-pressed="false" title="Connect to Node-RED (retries every 2.5 s)">Live WS</button>
+  </div>
+  <span id="linkHealth" class="badge b-off" title="Packet rate and time since the last telemetry packet">NO LINK</span>
+  <button id="btnRec" class="btn btn-rec" title="Record telemetry in memory; click again to save it as CSV"><span class="rec-dot"></span><span id="recLabel">Rec log</span></button>
+  <button id="btnProto" class="btn">Protocol</button>
+</header>
+
+<main id="app">
+  <aside class="panel" aria-label="Command and mission control">
+    <div class="estop-dock">
+      <button id="btnEstop" class="estop">EMERGENCY STOP<span>SPACE · cut throttle · disarm · manual</span></button>
+    </div>
+    <p class="hint viewer-only">View only: you see what the pilot sees and can stop the boat (button or Space). Steering stays with the pilot.</p>
+    <section class="sec pilot">
+      <h2 class="sec-h">Safety interlocks</h2>
+      <div class="grid grid-cols-2 gap-2">
+        <button id="btnArm" class="btn btn-arm">Arm</button>
+        <button id="btnHome" class="btn">Set Home</button>
+      </div>
+      <p id="armHint" class="hint">Disarmed: autonomous modes and mission start are locked.</p>
+    </section>
+    <section class="sec pilot">
+      <h2 class="sec-h">Mode</h2>
+      <div id="modeBtns" class="grid grid-cols-2 gap-2">
+        <button class="btn" data-mode="MANUAL">Manual</button>
+        <button class="btn" data-mode="HEADING_HOLD">Hdg Hold</button>
+        <button class="btn" data-mode="MISSION">Mission</button>
+        <button class="btn" data-mode="LOITER">Loiter</button>
+        <button class="btn col-span-2" data-mode="RTH">Return to Home</button>
+      </div>
+    </section>
+    <section class="sec pilot" id="spSec">
+      <h2 class="sec-h">Autopilot setpoints <span id="spTag" class="tag tag-warn" hidden>guided</span></h2>
+      <label class="ro" for="spHdg"><span class="ro-k">Target heading</span><span class="ro-v cy"><span id="spHdgV">000</span>°</span></label>
+      <input type="range" id="spHdg" min="0" max="359" step="1" value="0">
+      <label class="ro" for="spSpd"><span class="ro-k">Target speed</span><span class="ro-v cy"><span id="spSpdV">2.0</span> m/s <small>· <span id="spSpdKn">3.9</span> kn</small></span></label>
+      <input type="range" id="spSpd" min="0" max="5" step="0.1" value="2">
+      <p id="spNote" class="hint" hidden></p>
+      <button id="btnSetpoint" class="btn">Send setpoints</button>
+    </section>
+    <section class="sec pilot">
+      <h2 class="sec-h">Mission <span class="flex items-center gap-2"><span id="routeState" class="tag">empty</span><button id="btnClear" class="mbtn">Clear route</button></span></h2>
+      <div id="wpList" class="wp-list"></div>
+      <div class="ro"><span class="ro-k">Route WP1 → last</span><span id="routeTotal" class="ro-v">0 m</span></div>
+      <div id="routeIssues" class="hint issues" hidden></div>
+      <p id="routeMsg" class="hint issues" hidden></p>
+      <div class="grid grid-cols-2 gap-2">
+        <button id="btnUpload" class="btn">Upload</button>
+        <button id="btnStart" class="btn">Start mission</button>
+      </div>
+    </section>
+    <section class="sec pilot">
+      <h2 class="sec-h">Keep-in area <span class="flex items-center gap-2"><span id="fenceState" class="tag">none</span><button id="btnFenceClr" class="mbtn">Clear</button></span></h2>
+      <p class="hint">Outline the water: set the chart's <b>Click adds</b> to <b>Keep-in</b> and click around the shore. Drag a corner to move it, right-click to delete it.</p>
+      <div class="ro"><label class="ro-k" for="fenceMargin">Shore margin</label><span class="ro-v"><input id="fenceMargin" class="inp" type="number" min="3" max="100" step="1" value="20" style="width: 4.5em; padding: 3px 6px;"> m</span></div>
+      <p class="hint">How far the boat stays from the shore: GPS error (about 8 m on the NEO-6M) plus room to turn back. Slow boats in a current need more.</p>
+      <p id="fenceMsg" class="hint issues" hidden></p>
+      <button id="btnFenceUp" class="btn">Upload keep-in area</button>
+    </section>
+  </aside>
+
+  <div id="mapWrap">
+    <div id="map" aria-label="Nautical chart"></div>
+    <div class="map-ctl tr" id="layerBtns">
+      <button class="mbtn" data-layer="nautical">Nautical</button>
+      <button class="mbtn on" data-layer="satellite">Satellite</button>
+      <button class="mbtn" data-layer="osm">OSM</button>
+      <button class="mbtn is-nokey" data-layer="google">Google</button>
+    </div>
+    <img id="gLogo" alt="Google Maps" hidden src="data:image/svg+xml;base64,PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0idXRmLTgiPz4KPCEtLSBHZW5lcmF0b3I6IEFkb2JlIElsbHVzdHJhdG9yIDI2LjUuMCwgU1ZHIEV4cG9ydCBQbHVnLUluIC4gU1ZHIFZlcnNpb246IDYuMDAgQnVpbGQgMCkgIC0tPgo8c3ZnIHZlcnNpb249IjEuMSIgaWQ9IkxheWVyXzEiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyIgeG1sbnM6eGxpbms9Imh0dHA6Ly93d3cudzMub3JnLzE5OTkveGxpbmsiIHg9IjBweCIgeT0iMHB4IgoJIHdpZHRoPSIxMDVweCIgaGVpZ2h0PSIyMnB4IiB2aWV3Qm94PSIwIDAgMTA1IDIyIiBlbmFibGUtYmFja2dyb3VuZD0ibmV3IDAgMCAxMDUgMjIiIHhtbDpzcGFjZT0icHJlc2VydmUiPgo8ZyBpZD0iTG9nbyI+Cgk8ZyBpZD0iT3V0bGluZSIgb3BhY2l0eT0iMC44Ij4KCQk8cGF0aCBmaWxsPSIjMUUxRTFFIiBkPSJNNTkuNzcsMTEuNDRsLTAuOTMtMi4zMmMtMC4xNi0wLjQtMC4zNi0wLjgxLTAuNjEtMS4yMmMtMC4yNi0wLjQyLTAuNi0wLjg1LTEuMDEtMS4yNwoJCQljLTAuNDktMC41LTEuMS0wLjktMS44LTEuMmMtMC43MS0wLjMtMS40OS0wLjQ2LTIuMy0wLjQ2Yy0xLjE2LDAtMi4yNSwwLjMtMy4xOSwwLjg3VjAuNDhoLTUuOTh2NC43N0g0MgoJCQljLTAuNTQtMC4xOC0xLjEyLTAuMjctMS43Mi0wLjI3Yy0xLjY4LDAtMy4yMSwwLjY2LTQuNDQsMS45MmMtMC4wOSwwLjA5LTAuMTgsMC4xOS0wLjI2LDAuMjljLTAuMS0wLjEyLTAuMjEtMC4yNC0wLjMzLTAuMzUKCQkJYy0xLjI2LTEuMjMtMi44MS0xLjg2LTQuNi0xLjg2Yy0xLjc3LDAtMy4zNiwwLjY0LTQuNiwxLjg2Yy0wLjExLDAuMTEtMC4yMiwwLjIyLTAuMzIsMC4zNGMtMC4xLTAuMTItMC4yMS0wLjIzLTAuMzItMC4zNAoJCQljLTEuMjYtMS4yMy0yLjgxLTEuODYtNC42LTEuODZjLTEuNTUsMC0yLjkxLDAuNDYtNC4wNiwxLjM4aC0yLjQ3bDIuNDYtMi40NmwtMS40OC0xLjQxQzEzLjUzLDAuODMsMTEuNDYsMCw5LjA4LDAKCQkJQzYuNjIsMCw0LjQ3LDAuODgsMi43LDIuNjJDMC45MSw0LjM4LDAsNi41MSwwLDguOThzMC45MSw0LjYxLDIuNyw2LjM2YzEuNzgsMS43NCwzLjkzLDIuNjIsNi4zOSwyLjYyCgkJCWMyLjU2LDAsNC42OC0wLjg3LDYuMjgtMi41NGMwLjA0LTAuMDQsMC4wOC0wLjA4LDAuMTItMC4xM2MwLjIxLDAuMjksMC40NCwwLjU2LDAuNywwLjgxYzEuMjQsMS4yMiwyLjgzLDEuODYsNC42LDEuODYKCQkJYzEuOCwwLDMuMzQtMC42Miw0LjYtMS44NmMwLjExLTAuMTEsMC4yMi0wLjIyLDAuMzItMC4zNGMwLjEsMC4xMiwwLjIxLDAuMjMsMC4zMiwwLjM0YzEuMjQsMS4yMiwyLjgzLDEuODYsNC42LDEuODYKCQkJYzEuMjYsMCwyLjQtMC4zMSwzLjQtMC45MmwwLjQ1LDEuMDdjMC40MywxLjAyLDEuMTMsMS45MSwyLjA4LDIuNjZjMS4wNCwwLjgxLDIuMywxLjIzLDMuNzUsMS4yM2MxLjc4LDAsMy4yOS0wLjU4LDQuNDctMS43MwoJCQljMC43MS0wLjY5LDEuMjEtMS41NSwxLjUtMi41OGgzLjY0di0wLjY3YzEsMC42MiwyLjE2LDAuOTQsMy40MiwwLjk0YzEuMywwLDIuNDQtMC4zMiwzLjM5LTAuOTRjMC44NS0wLjU1LDEuNTMtMS4yMSwyLjAyLTEuOTQKCQkJbDEuMTEtMS42NmwtMS44Ny0xLjI1TDU5Ljc3LDExLjQ0eiIvPgoJCTxwYXRoIGZpbGw9IiMxRTFFMUUiIGQ9Ik0xMDUsMTAuMTFsLTAuNzQtMS44NGMtMC40Mi0xLjA1LTEuMTMtMS44Ni0yLjEtMi40M2MtMC44OS0wLjUxLTEuODktMC43Ny0yLjk4LTAuNzcKCQkJYy0xLjMxLDAtMi40OCwwLjM1LTMuNDgsMS4wNWMtMC4yNCwwLjE3LTAuNDUsMC4zNi0wLjY1LDAuNTZjLTEuMTEtMS4wNS0yLjQ2LTEuNjEtMy45NS0xLjYxYy0wLjYzLDAtMS4yMiwwLjA5LTEuNzgsMC4yN2gtNC42MwoJCQl2MC42Yy0wLjkzLTAuNTgtMi0wLjg3LTMuMjEtMC44N2MtMS4yNiwwLTIuMzQsMC4zMS0zLjIyLDAuOVYxLjVoLTQuNzNsLTMuMTEsNS40NWwtMy4xLTUuNDVINjIuNnYxNi4xOWg1LjU3VjE1LjFoMC42NWgzLjI0CgkJCWgwLjY1djIuNTloNS41N3YtMC4zN2MwLjc3LDAuNDIsMS42NSwwLjY0LDIuNjIsMC42NGMwLjY0LDAsMS4yMy0wLjA5LDEuNzgtMC4yN2gyLjAzdjMuNjhoNS41N3YtMy40NgoJCQljMC4yNywwLjA0LDAuNTYsMC4wNiwwLjg0LDAuMDZjMS41LDAsMi44Ny0wLjU3LDMuOTgtMS42NGMwLjIsMC4yLDAuNDIsMC4zOSwwLjY1LDAuNTZjMC45NiwwLjcyLDIuMTQsMS4wOCwzLjUxLDEuMDgKCQkJYzEuNDMsMCwyLjY1LTAuNCwzLjYzLTEuMmMxLjA4LTAuODgsMS42Ni0yLjA3LDEuNjYtMy40MmMwLTAuOTctMC4zMi0xLjg5LTAuOTMtMi42NkwxMDUsMTAuMTF6Ii8+Cgk8L2c+Cgk8ZyBpZD0iSW5uZXJfdGV4dCI+CgkJPGc+CgkJCTxwYXRoIGZpbGw9IiNGRkZGRkYiIGQ9Ik05LjA4LDguMzV2MS45aDQuNThjLTAuMTQsMS4wNC0wLjQ4LDEuODQtMS4wNCwyLjRjLTAuOTQsMC45My0yLjExLDEuNC0zLjUzLDEuNAoJCQkJYy0xLjQsMC0yLjU4LTAuNDktMy41NS0xLjQ4Yy0wLjk3LTAuOTgtMS40Ni0yLjE4LTEuNDYtMy41OWMwLTEuNDEsMC40OC0yLjYsMS40NS0zLjU5QzYuNSw0LjQsNy42OCwzLjkxLDkuMDgsMy45MQoJCQkJYzEuMzMsMCwyLjQ3LDAuNDUsMy40NCwxLjM2bDEuMzUtMS4zNUMxMi41MywyLjY0LDEwLjkzLDIsOS4wOCwyQzcuMTUsMiw1LjQ5LDIuNjgsNC4wOSw0LjA1QzIuNyw1LjQyLDIsNy4wNiwyLDguOTgKCQkJCWMwLDEuOTIsMC43LDMuNTYsMi4wOSw0LjkzYzEuNCwxLjM3LDMuMDYsMi4wNSw0Ljk5LDIuMDVjMiwwLDMuNjMtMC42NSw0Ljg3LTEuOTZjMS4xLTEuMSwxLjY1LTIuNTksMS42NS00LjQ2CgkJCQljMC0wLjQ1LTAuMDMtMC44NS0wLjEtMS4xOUg5LjA4eiIvPgoJCQk8cGF0aCBmaWxsPSIjRkZGRkZGIiBkPSJNNDIuNzIsNy45N2gtMC4wN2MtMC4yNC0wLjI5LTAuNTctMC41My0wLjk4LTAuNzJjLTAuNDItMC4xOS0wLjg4LTAuMjktMS4zOS0wLjI5CgkJCQljLTEuMTQsMC0yLjE1LDAuNDQtMy4wMSwxLjMyYy0wLjg2LDAuODgtMS4yOSwxLjk0LTEuMjksMy4xOWMwLDEuMjQsMC40MywyLjMsMS4yOSwzLjE3YzAuODYsMC44NywxLjg2LDEuMzEsMy4wMSwxLjMxCgkJCQljMS4wMiwwLDEuODEtMC4zNCwyLjM3LTEuMDJoMC4wN3YwLjY1YzAsMC44NS0wLjIxLDEuNTEtMC42NCwxLjk2Yy0wLjQyLDAuNDUtMS4wMSwwLjY4LTEuNzYsMC42OGMtMC41NSwwLTEuMDItMC4xNi0xLjQxLTAuNDgKCQkJCWMtMC4zOC0wLjMxLTAuNjctMC42OS0wLjg1LTEuMTJsLTEuNzIsMC43MmMwLjI5LDAuNzEsMC43OCwxLjMzLDEuNDYsMS44NmMwLjY4LDAuNTMsMS41MiwwLjgsMi41MiwwLjgKCQkJCWMxLjI1LDAsMi4yNy0wLjM5LDMuMDctMS4xN2MwLjgtMC43OCwxLjItMS45NSwxLjItMy41MlY3LjI0aC0xLjg3VjcuOTd6IE00Mi4xNiwxMy40MmMtMC40NiwwLjUxLTEuMDMsMC43Ny0xLjcxLDAuNzcKCQkJCWMtMC42OSwwLTEuMjgtMC4yNi0xLjc3LTAuNzhjLTAuNDktMC41MS0wLjczLTEuMTYtMC43My0xLjkzYzAtMC43OCwwLjI0LTEuNDQsMC43My0xLjk2YzAuNDktMC41MiwxLjA4LTAuNzgsMS43Ny0wLjc4CgkJCQljMC42OCwwLDEuMjUsMC4yNiwxLjcxLDAuNzljMC40NiwwLjUyLDAuNjksMS4xOCwwLjY5LDEuOTZDNDIuODUsMTIuMjYsNDIuNjIsMTIuOSw0Mi4xNiwxMy40MnoiLz4KCQkJPHBhdGggZmlsbD0iI0ZGRkZGRiIgZD0iTTIwLjgsNi45N2MtMS4yNiwwLTIuMzMsMC40My0zLjIsMS4yOXMtMS4zMSwxLjkzLTEuMzEsMy4yMWMwLDEuMjgsMC40NCwyLjM1LDEuMzEsMy4yMQoJCQkJczEuOTQsMS4yOSwzLjIsMS4yOXMyLjMzLTAuNDMsMy4yLTEuMjljMC44OC0wLjg2LDEuMzEtMS45MywxLjMxLTMuMjFjMC0xLjI4LTAuNDQtMi4zNS0xLjMxLTMuMjFTMjIuMDYsNi45NywyMC44LDYuOTd6CgkJCQkgTTIyLjU5LDEzLjQyYy0wLjUsMC41MS0xLjEsMC43Ny0xLjc5LDAuNzdzLTEuMjktMC4yNS0xLjc5LTAuNzdjLTAuNS0wLjUyLTAuNzUtMS4xNy0wLjc1LTEuOTVjMC0wLjgsMC4yNS0xLjQ1LDAuNzQtMS45NgoJCQkJYzAuNS0wLjUxLDEuMS0wLjc3LDEuOC0wLjc3UzIyLjEsOSwyMi42LDkuNTFjMC40OSwwLjUxLDAuNzQsMS4xNywwLjc0LDEuOTZDMjMuMzQsMTIuMjUsMjMuMDksMTIuOSwyMi41OSwxMy40MnoiLz4KCQkJPHJlY3QgeD0iNDUuOTUiIHk9IjIuNDgiIGZpbGw9IiNGRkZGRkYiIHdpZHRoPSIxLjk4IiBoZWlnaHQ9IjEzLjIxIi8+CgkJCTxwYXRoIGZpbGw9IiNGRkZGRkYiIGQ9Ik01My4zNCwxNC4yYy0wLjk5LDAtMS43MS0wLjQ1LTIuMTgtMS4zNmw2LjAxLTIuNDlsLTAuMi0wLjUxYy0wLjExLTAuMy0wLjI2LTAuNTktMC40NC0wLjg5CgkJCQljLTAuMTgtMC4yOS0wLjQyLTAuNi0wLjczLTAuOTFjLTAuMzEtMC4zMi0wLjY5LTAuNTctMS4xNi0wLjc3Yy0wLjQ3LTAuMi0wLjk3LTAuMy0xLjUyLTAuM2MtMS4xOSwwLTIuMTksMC40Mi0zLjAxLDEuMjYKCQkJCWMtMC44MiwwLjg0LTEuMjMsMS45Mi0xLjIzLDMuMjRjMCwxLjI3LDAuNDMsMi4zNCwxLjI4LDMuMmMwLjg1LDAuODYsMS45MSwxLjI5LDMuMTgsMS4yOWMwLjkxLDAsMS42OC0wLjIsMi4yOS0wLjYKCQkJCWMwLjYzLTAuNDEsMS4xMS0wLjg3LDEuNDUtMS4zOGwtMS41My0xLjAyQzU0Ljk5LDEzLjc5LDU0LjI1LDE0LjIsNTMuMzQsMTQuMnogTTUxLjU2LDkuNDNjMC41MS0wLjQ4LDEuMDUtMC43MiwxLjYzLTAuNzIKCQkJCWMwLjM5LDAsMC43MywwLjA4LDEuMDQsMC4yNmMwLjMxLDAuMTgsMC41MiwwLjQxLDAuNjMsMC42OWwtNC4wMiwxLjY3QzUwLjgyLDEwLjU0LDUxLjA2LDkuOSw1MS41Niw5LjQzeiIvPgoJCQk8cGF0aCBmaWxsPSIjRkZGRkZGIiBkPSJNMzAuNjUsNi45N2MtMS4yNiwwLTIuMzMsMC40My0zLjIsMS4yOXMtMS4zMSwxLjkzLTEuMzEsMy4yMWMwLDEuMjgsMC40NCwyLjM1LDEuMzEsMy4yMQoJCQkJczEuOTQsMS4yOSwzLjIsMS4yOWMxLjI2LDAsMi4zMy0wLjQzLDMuMi0xLjI5YzAuODctMC44NiwxLjMxLTEuOTMsMS4zMS0zLjIxYzAtMS4yOC0wLjQ0LTIuMzUtMS4zMS0zLjIxUzMxLjkxLDYuOTcsMzAuNjUsNi45NwoJCQkJeiBNMzIuNDQsMTMuNDJjLTAuNSwwLjUxLTEuMSwwLjc3LTEuNzksMC43N3MtMS4yOS0wLjI1LTEuNzktMC43N2MtMC41LTAuNTItMC43NS0xLjE3LTAuNzUtMS45NWMwLTAuOCwwLjI1LTEuNDUsMC43NC0xLjk2CgkJCQljMC41LTAuNTEsMS4xLTAuNzcsMS44LTAuNzdjMC43MSwwLDEuMzEsMC4yNiwxLjgsMC43N3MwLjc0LDEuMTcsMC43NCwxLjk2QzMzLjE5LDEyLjI1LDMyLjk0LDEyLjksMzIuNDQsMTMuNDJ6Ii8+CgkJPC9nPgoJCTxnPgoJCQk8cG9seWdvbiBmaWxsPSIjRkZGRkZGIiBwb2ludHM9IjcwLjQ4LDEwLjkyIDcwLjQxLDEwLjkyIDY2LjE3LDMuNSA2NC42LDMuNSA2NC42LDE1LjY5IDY2LjE3LDE1LjY5IDY2LjE3LDguNDUgNjYuMSw2LjQxIAoJCQkJNjYuMTcsNi40MSA2OS45OCwxMy4xIDcwLjksMTMuMSA3NC43Miw2LjQxIDc0Ljc5LDYuNDEgNzQuNzIsOC40NSA3NC43MiwxNS42OSA3Ni4yOSwxNS42OSA3Ni4yOSwzLjUgNzQuNzIsMy41IAkJCSIvPgoJCQk8cGF0aCBmaWxsPSIjRkZGRkZGIiBkPSJNODEuNSw3LjA3Yy0wLjkzLDAtMS42OCwwLjIxLTIuMjUsMC42NFM3OC4zLDguNiw3OC4xMSw5LjFsMS40NCwwLjYxYzAuMTQtMC4zOCwwLjM5LTAuNjcsMC43Ni0wLjg5CgkJCQljMC4zNi0wLjIxLDAuNzgtMC4zMiwxLjIzLTAuMzJjMC42MSwwLDEuMTMsMC4xOCwxLjU1LDAuNTVjMC40MiwwLjM3LDAuNjMsMC44NiwwLjYzLDEuNDd2MC4yNGMtMC41OS0wLjM0LTEuMzQtMC41MS0yLjI2LTAuNTEKCQkJCWMtMS4wNCwwLTEuOTEsMC4yNS0yLjYxLDAuNzdjLTAuNzEsMC41Mi0xLjA2LDEuMjMtMS4wNiwyLjE0YzAsMC44NCwwLjI5LDEuNTIsMC44OSwyLjAzYzAuNTksMC41MSwxLjMzLDAuNzcsMi4yMiwwLjc3CgkJCQljMS4yMSwwLDIuMTItMC40NywyLjc1LTEuNDNoMC4wN3YxLjE2aDEuNXYtNS4wNGMwLTEuMTQtMC4zNi0yLjAyLTEuMDYtMi42NEM4My40NSw3LjM4LDgyLjU3LDcuMDcsODEuNSw3LjA3eiBNODIuOTIsMTMuODEKCQkJCWMtMC41MywwLjQ4LTEuMTEsMC43Mi0xLjc2LDAuNzJjLTAuNDYsMC0wLjg2LTAuMTItMS4yMS0wLjM1Yy0wLjM1LTAuMjQtMC41My0wLjU2LTAuNTMtMC45N2MwLTAuNDQsMC4xOS0wLjgzLDAuNTgtMS4xNgoJCQkJczAuOTYtMC40OSwxLjcyLTAuNDljMC44OCwwLDEuNTUsMC4xOCwxLjk5LDAuNTRDODMuNzEsMTIuNzYsODMuNDUsMTMuMzMsODIuOTIsMTMuODF6Ii8+CgkJCTxwYXRoIGZpbGw9IiNGRkZGRkYiIGQ9Ik05MS4xMiw3LjA4Yy0wLjYzLDAtMS4yLDAuMTQtMS43MSwwLjQxYy0wLjUsMC4yNy0wLjg4LDAuNjEtMS4xMywxLjAyaC0wLjA3VjcuMzVoLTEuNXYxMi4wMmgxLjU3di0zLjY4CgkJCQlsLTAuMDctMS4xNmgwLjA3YzAuMjUsMC40MSwwLjYyLDAuNzUsMS4xMywxLjAyYzAuNSwwLjI3LDEuMDcsMC40MSwxLjcxLDAuNDFjMS4wOCwwLDIuMDEtMC40MiwyLjc5LTEuMjYKCQkJCWMwLjc5LTAuODUsMS4xOC0xLjkxLDEuMTgtMy4xN2MwLTEuMjYtMC40LTIuMzItMS4xOC0zLjE3QzkzLjEzLDcuNTEsOTIuMiw3LjA4LDkxLjEyLDcuMDh6IE05Mi43MywxMy43CgkJCQljLTAuNTIsMC41NS0xLjE0LDAuODMtMS44NywwLjgzYy0wLjczLDAtMS4zNi0wLjI3LTEuODgtMC44MmMtMC41MS0wLjU1LTAuNzctMS4yOC0wLjc3LTIuMnMwLjI1LTEuNjYsMC43Ny0yLjIKCQkJCWMwLjUxLTAuNTUsMS4xNC0wLjgyLDEuODgtMC44MmMwLjcyLDAsMS4zNSwwLjI4LDEuODcsMC44M2MwLjUyLDAuNTUsMC43OCwxLjI4LDAuNzgsMi4xOUM5My41MSwxMi40Miw5My4yNSwxMy4xNSw5Mi43MywxMy43eiIKCQkJCS8+CgkJCTxwYXRoIGZpbGw9IiNGRkZGRkYiIGQ9Ik0xMDEuOTYsMTEuODRjLTAuMzgtMC40NS0wLjk2LTAuNzYtMS43NC0wLjk0bC0xLjY1LTAuMzljLTAuNzQtMC4xNy0xLjExLTAuNDktMS4xMS0wLjk3CgkJCQljMC0wLjMzLDAuMTYtMC41OSwwLjQ4LTAuNzhzMC43MS0wLjI5LDEuMTgtMC4yOWMwLjk3LDAsMS42LDAuMzcsMS45MSwxLjExbDEuMzYtMC41NmMtMC4yNS0wLjYzLTAuNjYtMS4xLTEuMjQtMS40NAoJCQkJYy0wLjU4LTAuMzMtMS4yNC0wLjUtMS45OC0wLjVjLTAuODksMC0xLjY3LDAuMjMtMi4zMiwwLjY5Yy0wLjY1LDAuNDYtMC45OCwxLjA2LTAuOTgsMS44YzAsMC42NSwwLjI0LDEuMTYsMC43MiwxLjU0CgkJCQlzMC45OSwwLjYzLDEuNTIsMC43N2wxLjY5LDAuNDFjMC43NiwwLjIsMS4xNCwwLjU3LDEuMTQsMS4xMWMwLDAuMzUtMC4xNiwwLjYzLTAuNDcsMC44NWMtMC4zMSwwLjIxLTAuNzEsMC4zMi0xLjIsMC4zMgoJCQkJYy0xLjA2LDAtMS44Mi0wLjUzLTIuMjYtMS41N2wtMS40LDAuNThjMC4yOSwwLjY4LDAuNzMsMS4yNSwxLjM0LDEuN2MwLjYxLDAuNDUsMS4zOCwwLjY4LDIuMzEsMC42OGMwLjk2LDAsMS43NS0wLjI1LDIuMzQtMC43NQoJCQkJYzAuNjEtMC41LDAuOTItMS4xMiwwLjkyLTEuODdDMTAyLjUyLDEyLjc4LDEwMi4zMywxMi4yOCwxMDEuOTYsMTEuODR6Ii8+CgkJPC9nPgoJPC9nPgo8L2c+Cjwvc3ZnPgo=">
+    <div class="map-ctl bl">
+      <button id="btnFollow" class="mbtn on">Auto-follow</button>
+      <button id="btnCenter" class="mbtn">Center</button>
+      <label class="msel" for="trailLen">Trail<select id="trailLen"><option value="300">300 pts</option><option value="1500" selected>1500 pts</option><option value="6000">6000 pts</option></select></label>
+      <button id="btnTrailClr" class="mbtn">Clear trail</button>
+      <div id="clickMode" class="flex items-center pilot" role="group" aria-label="What a click on the chart adds">
+        <span class="msel" style="border-right: 0;">Click adds</span>
+        <button class="mbtn on" data-click="wp">Waypoint</button>
+        <button class="mbtn" data-click="fence">Keep-in</button>
+        <button class="mbtn" data-click="off">Nothing</button>
+      </div>
+    </div>
+  </div>
+
+  <aside class="panel" aria-label="Telemetry and diagnostics">
+    <section class="sec">
+      <h2 class="sec-h">Heading &amp; rudder <span class="tag" id="srcTag">no data</span></h2>
+      <div class="compass">
+        <svg id="roseLayer" viewBox="-110 -110 220 220" aria-hidden="true">
+          <circle r="104" fill="#0b1220" stroke="#334155"/>
+          <g id="roseTicks"></g>
+          <g id="cogNeedle" style="display:none"><line y1="-22" y2="-86" stroke="#10b981" stroke-width="2"/><circle cy="-88" r="4" fill="#10b981"/></g>
+          <g id="tgtBug"><path d="M-8,-104 L8,-104 L8,-96 L0,-89 L-8,-96 Z" fill="#f59e0b"/></g>
+        </svg>
+        <svg viewBox="-110 -110 220 220" aria-hidden="true">
+          <path d="M0,-104 L-7,-116 L7,-116 Z" fill="#06b6d4" transform="translate(0,6)"/>
+          <path d="M0,-30 L12,-12 L12,24 L-12,24 L-12,-12 Z" fill="#06b6d4" fill-opacity=".18" stroke="#06b6d4" stroke-width="2"/>
+          <line y1="-30" y2="-60" stroke="#06b6d4" stroke-width="2" stroke-dasharray="4 3"/>
+        </svg>
+      </div>
+      <div class="big3">
+        <div><div class="k">HDG</div><div class="v" id="vHdg" style="color: var(--cy)">---°</div></div>
+        <div><div class="k">TARGET</div><div class="v" id="vTgt" style="color: var(--am)">---°</div></div>
+        <div><div class="k">COG</div><div class="v" id="vCog" style="color: var(--em)">---°</div></div>
+      </div>
+      <div>
+        <div class="ro"><span class="ro-k">Rudder</span><span class="ro-v" id="vRud">--°</span></div>
+        <div class="rudder" style="margin-top: 6px;"><div id="rudFill"></div></div>
+        <div class="rud-scale"><span class="p">PORT 35</span><span>0</span><span class="s">35 STBD</span></div>
+      </div>
+    </section>
+    <section class="sec">
+      <h2 class="sec-h">Navigation &amp; guidance</h2>
+      <div class="grid2">
+        <div class="ro"><span class="ro-k">SOG</span><span class="ro-v" id="vSog">--</span></div>
+        <div class="ro"><span class="ro-k">Yaw rate</span><span class="ro-v" id="vRate">--</span></div>
+        <div class="ro" style="grid-column: span 2;"><span class="ro-k">Lat</span><span class="ro-v" id="vLat">--</span></div>
+        <div class="ro" style="grid-column: span 2;"><span class="ro-k">Lon</span><span class="ro-v" id="vLon">--</span></div>
+        <div class="ro"><span class="ro-k" id="kTo">To WP</span><span class="ro-v am" id="vWp">--</span></div>
+        <div class="ro"><span class="ro-k">GPS</span><span class="ro-v" id="vGps">--</span></div>
+        <div class="ro"><span class="ro-k">Dist</span><span class="ro-v" id="vDtw">--</span></div>
+        <div class="ro"><span class="ro-k">Brg</span><span class="ro-v" id="vBtw">--</span></div>
+        <div class="ro" style="grid-column: span 2;"><span class="ro-k">Cross-track error</span><span class="ro-v" id="vXte">--</span></div>
+        <div class="ro" style="grid-column: span 2;"><span class="ro-k">To shore</span><span class="ro-v" id="vShore">--</span></div>
+      </div>
+    </section>
+    <section class="sec">
+      <h2 class="sec-h">Guidance trace · last 30 s</h2>
+      <canvas id="trace" class="trace" role="img" aria-label="Cross-track error in metres and rudder angle in degrees over the last 30 seconds"></canvas>
+    </section>
+    <section class="sec">
+      <h2 class="sec-h">Power &amp; energy efficiency <button id="btnTrip" class="mbtn" title="Zero the trip energy and distance">Reset trip</button></h2>
+      <div class="grid2">
+        <div class="ro"><span class="ro-k">Voltage</span><span class="ro-v" id="vVolt">--</span></div>
+        <div class="ro"><span class="ro-k">Current</span><span class="ro-v" id="vAmp">--</span></div>
+        <div class="ro"><span class="ro-k">Power</span><span class="ro-v" id="vWatt">--</span></div>
+        <div class="ro"><span class="ro-k">Trip energy</span><span class="ro-v" id="vWh">--</span></div>
+        <div class="ro"><span class="ro-k">Trip dist</span><span class="ro-v" id="vTrip">--</span></div>
+        <div class="ro"><span class="ro-k">Actuator</span><span class="ro-v" id="vMotor">--</span></div>
+        <div class="ro" style="grid-column: span 2;"><span class="ro-k">Specific energy</span><span class="ro-v cy" id="vEff">--</span></div>
+        <div class="ro" style="grid-column: span 2;"><span class="ro-k">Drive at motor controller</span><span class="ro-v" id="vStm">--</span></div>
+      </div>
+    </section>
+    <section class="sec">
+      <h2 class="sec-h">Attitude &amp; link health</h2>
+      <div class="flex gap-4 items-center">
+        <svg class="adi" viewBox="-50 -50 100 100" aria-hidden="true">
+          <defs><clipPath id="adiClip"><circle r="46"/></clipPath></defs>
+          <g clip-path="url(#adiClip)">
+            <g id="adiHorizon">
+              <rect x="-150" y="-150" width="300" height="150" fill="var(--sky)"/>
+              <rect x="-150" y="0" width="300" height="150" fill="var(--ground)"/>
+              <line x1="-150" x2="150" stroke="#e2e8f0" stroke-width="1.5"/>
+              <g stroke="#94a3b8" stroke-width="1"><line x1="-10" x2="10" y1="-20" y2="-20"/><line x1="-10" x2="10" y1="20" y2="20"/><line x1="-16" x2="16" y1="-40" y2="-40"/><line x1="-16" x2="16" y1="40" y2="40"/></g>
+            </g>
+          </g>
+          <circle r="46" fill="none" stroke="#334155" stroke-width="2"/>
+          <path d="M-28,0 L-10,0 L0,8 L10,0 L28,0" fill="none" stroke="#f59e0b" stroke-width="3"/>
+        </svg>
+        <div class="grid gap-1 grow">
+          <div class="ro"><span class="ro-k">Roll</span><span class="ro-v" id="vRoll">--</span></div>
+          <div class="ro"><span class="ro-k">Pitch</span><span class="ro-v" id="vPitch">--</span></div>
+          <div class="ro"><span class="ro-k">Rate</span><span class="ro-v" id="vHz">0.0 Hz</span></div>
+          <div class="ro"><span class="ro-k">Last pkt</span><span class="ro-v" id="vAge">--</span></div>
+          <div class="ro"><span class="ro-k">RTT ≤</span><span class="ro-v" id="vRtt">--</span></div>
+        </div>
+      </div>
+    </section>
+    <section class="sec">
+      <h2 class="sec-h">Packet console
+        <span class="flex gap-2"><button id="btnPause" class="mbtn">Pause RX</button><button id="btnConClr" class="mbtn">Clear</button></span>
+      </h2>
+      <div id="console" class="console" role="log" aria-live="off"></div>
+    </section>
+  </aside>
+</main>
+
+<dialog id="proto">
+  <div class="proto">
+    <div class="flex items-center justify-between gap-4">
+      <h3>JSON protocol · Node-RED WebSocket</h3>
+      <button id="btnProtoClose" class="btn">Close</button>
+    </div>
+    <p class="hint">One JSON object per WebSocket message. The GCS sends commands (TX) and draws any telemetry object it receives (RX); missing fields show as "--". Every command carries <code>timestamp</code> (ms since epoch), which the vessel echoes as <code>ack_t</code>.</p>
+    <div class="tbl-wrap"><table id="protoTx"></table></div>
+    <h3>Telemetry · vessel → GCS</h3>
+    <pre id="protoRx"></pre>
+    <p class="hint">Header <b>REC LOG</b> records every telemetry packet in browser memory; click it again (<b>EXPORT CSV</b>) to save <code>timestamp, lat, lon, heading, target_heading, speed, rudder, xte, voltage, current, power_w, energy_wh, mode</code>. <code>target_heading</code> is the compass TARGET: bearing to the active waypoint (MISSION) or home (RTH), the slider in HDG HOLD, the guidance heading in LOITER.</p>
+    <p class="hint"><code>speed</code> m/s, <code>rudder</code> deg (+ = starboard), <code>xte</code> m (+ = starboard of track), <code>heading/cog</code> deg true, <code>motor</code> actuator duty %, <code>stm_en</code> drive enabled on the motor controller, <code>stm_stop</code> stopped at the controller (COM7 SPACE, IMU failsafe or reboot: clears on the next ARM), <code>psi_d</code> heading the guidance is steering to, <code>fence_n/fence_m</code> keep-in corners and margin held by the vessel, <code>fence_d</code> m to the shore (+ inside, - on land), <code>hb</code> last heartbeat <code>t</code> received, <code>ack/ack_t/err</code> last command result (<code>ack</code> = <code>FAILSAFE</code> when the vessel disarmed itself). The real rig sends <code>voltage</code>/<code>current</code> as null until it has a power sensor.</p>
+  </div>
+</dialog>
+
+<dialog id="gDlg">
+  <form id="gForm" class="proto">
+    <h3>Google satellite imagery</h3>
+    <p class="hint">Paste a Google Maps Platform API key with the <b>Map Tiles API</b> enabled (Google Cloud console, billing on). The key is saved only in this browser, never in the file.</p>
+    <p class="hint">In Google Cloud, restrict the key to the Map Tiles API and to the website <code>http://localhost:1880/*</code>, then open the GCS at <code>http://localhost:1880/</code> (Node-RED). A page opened from disk sends no website address, so Google refuses a restricted key there.</p>
+    <label for="gKey" class="ro-k">API key</label>
+    <input id="gKey" class="inp" type="password" autocomplete="off" spellcheck="false" placeholder="AIza...">
+    <p id="gStatus" class="hint" role="status"></p>
+    <div class="flex flex-wrap gap-2">
+      <button id="gSaveBtn" class="btn">Save and show</button>
+      <button id="gDel" class="btn" type="button">Remove key</button>
+      <button id="gCancel" class="btn" type="button">Cancel</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="csvDlg">
+  <div class="proto">
+    <div class="flex items-center justify-between gap-4">
+      <h3 id="csvName">Telemetry log</h3>
+      <button id="btnCsvClose" class="btn">Close</button>
+    </div>
+    <p class="hint">This shared page can't save files. Copy the CSV into a text file, or run the GCS from your own computer, where EXPORT CSV downloads it directly.</p>
+    <label for="csvText" class="sr-only">CSV</label>
+    <textarea id="csvText" class="console" style="width: 100%; height: 300px;" readonly spellcheck="false"></textarea>
+    <div><button id="btnCsvCopy" class="btn">Copy CSV</button></div>
+  </div>
+</dialog>
+
+<script id="core">
+// ---- core: pure logic, no DOM. Geo math, vessel command rules, demo-sim physics. ----
+// Node can run this block on its own (see selftest). The ESP32 firmware mirrors applyCmd and the guidance in C++.
+const R_EARTH = 6371000, D2R = Math.PI / 180;
+const MODES = ['MANUAL', 'HEADING_HOLD', 'MISSION', 'LOITER', 'RTH'];
+const WP_ACCEPT_M = 8, LOS_LOOKAHEAD_M = 15, MAX_WPS = 32, RUDDER_MAX = 35, SPEED_MAX = 5, MAX_FENCE = 32;
+// Sim tuning: Nomoto first order T*r' + r = K*delta, K grows with speed. Current pushes the hull so XTE has work to do.
+const SIM = { T: 1.8, K_PER_MS: 0.12, KP: 1.5, KD: 2.5, RUDDER_RATE: 30, TV: 3, CUR_DIR: 60, CUR_MS: 0.1, CAP_AH: 10 };
+
+const num = x => typeof x === 'number' && isFinite(x);
+const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
+const wrap360 = a => ((a % 360) + 360) % 360;
+const wrap180 = a => wrap360(a + 180) - 180;
+const validLatLon = (lat, lon) => num(lat) && num(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180;
+
+// Equirectangular: exact enough for legs of a few km. d in m, brg in deg true.
+function distBrg(a, b) {
+  const x = (b.lon - a.lon) * D2R * Math.cos((a.lat + b.lat) / 2 * D2R);
+  const y = (b.lat - a.lat) * D2R;
+  return { d: Math.hypot(x, y) * R_EARTH, brg: wrap360(Math.atan2(x, y) / D2R) };
+}
+// Signed cross-track distance of p from the leg a->b: + = starboard (right) of the track.
+function xte(a, b, p) {
+  const ab = distBrg(a, b), ap = distBrg(a, p);
+  return ap.d * Math.sin((ap.brg - ab.brg) * D2R);
+}
+// Line-of-sight guidance: leg bearing, turned back toward the track by atan(xte / lookahead).
+function losHeading(a, b, p) {
+  return wrap360(distBrg(a, b).brg - Math.atan2(xte(a, b, p), LOS_LOOKAHEAD_M) / D2R);
+}
+
+// ---- keep-in area: a polygon of the water. Flat x/y metres around its first corner (fine for a few km). ----
+const enu = (o, p) => ({ x: (p.lon - o.lon) * D2R * Math.cos(o.lat * D2R) * R_EARTH, y: (p.lat - o.lat) * D2R * R_EARTH });
+function segNear(p, a, b) {  // closest point to p on segment ab
+  const dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy;
+  const t = l2 ? clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / l2, 0, 1) : 0;
+  return { x: a.x + t * dx, y: a.y + t * dy };
+}
+const segDist = (p, a, b) => { const n = segNear(p, a, b); return Math.hypot(p.x - n.x, p.y - n.y); };
+function shoreBrg(poly, p) {  // bearing from p to the closest point of the shoreline
+  const v = poly.map(c => enu(poly[0], c)), q = enu(poly[0], p);
+  let best = Infinity, near = q;
+  for (let i = 0, j = v.length - 1; i < v.length; j = i++) {
+    const n = segNear(q, v[j], v[i]), d = Math.hypot(q.x - n.x, q.y - n.y);
+    if (d < best) { best = d; near = n; }
+  }
+  return wrap360(Math.atan2(near.x - q.x, near.y - q.y) / D2R);
+}
+function segCross(a, b, c, d) {  // segments ab and cd properly cross
+  const o = (p, q, r) => Math.sign((q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x));
+  return o(a, b, c) * o(a, b, d) < 0 && o(c, d, a) * o(c, d, b) < 0;
+}
+// Signed distance from p to the shoreline (the polygon's edge), metres: + inside the water, - outside.
+function fenceDist(poly, p) {
+  const v = poly.map(c => enu(poly[0], c)), q = enu(poly[0], p);
+  let inside = false, d = Infinity;
+  for (let i = 0, j = v.length - 1; i < v.length; j = i++) {
+    if ((v[i].y > q.y) !== (v[j].y > q.y) && q.x < (v[j].x - v[i].x) * (q.y - v[i].y) / (v[j].y - v[i].y) + v[i].x) inside = !inside;
+    d = Math.min(d, segDist(q, v[j], v[i]));
+  }
+  return inside ? d : -d;
+}
+// Closest approach of the leg a->b to the shoreline, metres; -1 when the leg crosses it.
+function legClearance(poly, a, b) {
+  const v = poly.map(c => enu(poly[0], c)), A = enu(poly[0], a), B = enu(poly[0], b);
+  let d = Infinity;
+  for (let i = 0, j = v.length - 1; i < v.length; j = i++) {
+    if (segCross(A, B, v[j], v[i])) return -1;
+    d = Math.min(d, segDist(A, v[j], v[i]), segDist(B, v[j], v[i]), segDist(v[i], A, B));
+  }
+  return d;
+}
+function fenceSelfCross(poly) {  // outline edges cross each other (not a usable area)
+  const v = poly.map(c => enu(poly[0], c)), n = v.length;
+  for (let i = 0; i < n; i++)
+    for (let j = i + 2; j < n; j++)
+      if (!(i === 0 && j === n - 1) && segCross(v[i], v[(i + 1) % n], v[j], v[(j + 1) % n])) return true;
+  return false;
+}
+const inFence = (s, p) => !s.fence.length || fenceDist(s.fence, p) >= s.margin;  // inside, and margin clear of the shore
+const offset = (p, brg, d) => ({ lat: p.lat + d * Math.cos(brg * D2R) / R_EARTH / D2R,
+                                 lon: p.lon + d * Math.sin(brg * D2R) / (R_EARTH * Math.cos(p.lat * D2R)) / D2R });
+// The turn back needs room, so the check also looks ahead on the course over ground: at least one turning radius
+// (a rudder-only hull turns on the same circle at any speed), and further the faster it goes. Running along the
+// shore costs nothing. FENCE_TURN_R_M is a hull property: the sim hull's full-rudder circle is ~27 m across;
+// measure the real boat's and put half of it here and in nav.h.
+const FENCE_LOOKAHEAD_S = 4, FENCE_TURN_R_M = 14;
+// Turn-back target: this far back along the course just sailed, angled 30 deg away from the nearest shore. A
+// rudder-only hull needs forward speed to turn, so a point well behind keeps steerage through the U-turn, and the
+// angle makes it turn away from the shore instead of whichever way a dead-astern target happens to fall.
+const FENCE_TURNBACK_M = 30;
+// Runtime keep-in, every guidance tick: in a steering mode, leaving the area turns the vessel back. Returns the
+// failsafe text, or ''. Heading for a target (waypoint, home, loiter point), the look-ahead stops at the target:
+// those points were checked against the margin already, and looking past them would turn back short of them.
+function fenceCheck(s) {
+  if (!s.fence.length || !s.armed || s.mode === 'MANUAL' || !s.fix) return '';
+  const here = { lat: s.lat, lon: s.lon };
+  const goal = s.mode === 'MISSION' ? s.wps[s.wp] : s.mode === 'RTH' ? s.home : s.mode === 'LOITER' ? s.loiter : null;
+  const moving = s.sog > 0.3;
+  const look = Math.min(Math.max(FENCE_TURN_R_M, s.sog * FENCE_LOOKAHEAD_S), goal ? distBrg(here, goal).d : Infinity);
+  const ahead = moving ? offset(here, s.cog, look) : here;
+  if (inFence(s, here) && inFence(s, ahead)) { s.wasIn = true; s.safe = here; return ''; }
+  if (!s.wasIn) return '';  // already turning back
+  s.wasIn = false;
+  const shore = shoreBrg(s.fence, here), away = wrap180(shore - s.cog) > 0 ? 30 : -30;  // shore to starboard: turn to port
+  const back = offset(here, moving ? s.cog + 180 + away : shore + 180, FENCE_TURNBACK_M);  // barely moving: straight off the shore
+  const tgt = inFence(s, back) ? back : s.safe;
+  if (tgt) { s.mode = 'LOITER'; s.loiter = tgt; return 'left the keep-in area: turning back'; }
+  s.mode = 'MANUAL';
+  return 'outside the keep-in area: MANUAL';
+}
+
+// Vessel-side command rules. Returns '' when accepted, else the reason. Mutates the vessel state s.
+function applyCmd(s, c) {
+  const here = { lat: s.lat, lon: s.lon };
+  switch (c && c.cmd) {
+    case 'CMD_HEARTBEAT': if (num(c.t)) s.hb = c.t; return '';
+    case 'CMD_ARM':
+      if (typeof c.armed !== 'boolean') return 'armed must be true or false';
+      if (c.armed && !s.sensorsOk) return 'sensors not ready';
+      s.armed = c.armed;
+      if (!s.armed) s.mode = 'MANUAL';
+      else if (!s.home && s.fix && inFence(s, here)) s.home = here;  // home defaults to where the vessel was armed
+      return '';
+    case 'CMD_ESTOP': s.armed = false; s.mode = 'MANUAL'; return '';
+    case 'CMD_SET_HOME':
+      if (!validLatLon(c.lat, c.lon)) return 'lat/lon out of range';
+      if (!inFence(s, c)) return 'home is outside the keep-in area';
+      s.home = { lat: c.lat, lon: c.lon }; return '';
+    case 'CMD_UPLOAD_FENCE': {
+      const f = c.points, m = c.margin;
+      if (!Array.isArray(f) || (f.length && f.length < 3) || f.length > MAX_FENCE || !f.every(p => p && validLatLon(p.lat, p.lon)))
+        return `points must be [] or 3-${MAX_FENCE} {lat, lon}`;
+      if (!num(m) || m < 3 || m > 100) return 'margin must be 3-100 m';
+      const nf = f.map(p => ({ lat: p.lat, lon: p.lon })), ok = p => !nf.length || fenceDist(nf, p) >= m;
+      const bad = s.wps.findIndex(w => !ok(w));
+      if (bad >= 0) return `mission WP${bad + 1} would be outside it`;
+      if (s.home && !ok(s.home)) return 'home would be outside it';
+      s.fence = nf; s.margin = m; s.wasIn = true; s.safe = null;
+      return '';
+    }
+    case 'CMD_SETPOINT':
+      if (!num(c.target_heading) || c.target_heading < 0 || c.target_heading > 360) return 'target_heading must be 0-360';
+      if (!num(c.target_speed) || c.target_speed < 0 || c.target_speed > SPEED_MAX) return 'target_speed must be 0-' + SPEED_MAX + ' m/s';
+      s.th = wrap360(c.target_heading); s.ts = c.target_speed; return '';
+    case 'CMD_UPLOAD_MISSION': {
+      const w = c.waypoints;
+      if (!Array.isArray(w) || w.length > MAX_WPS || !w.every(p => p && validLatLon(p.lat, p.lon)))
+        return 'waypoints must be up to ' + MAX_WPS + ' {seq, lat, lon}';
+      const out = w.findIndex(p => !inFence(s, p));
+      if (out >= 0) return `WP${out + 1} is outside the keep-in area`;
+      s.wps = w.map(p => ({ lat: p.lat, lon: p.lon }));  // array order is the sequence (the GCS sends seq 1..n in order)
+      s.wp = 0; s.leg = here;
+      if (!s.wps.length && s.mode === 'MISSION') { s.mode = 'LOITER'; s.loiter = here; }
+      return '';
+    }
+    case 'CMD_START_MISSION': {
+      s.wp = 0;
+      const e = setMode(s, 'MISSION');
+      if (!e) s.leg = here;
+      return e;
+    }
+    case 'CMD_MODE': return setMode(s, c.mode);
+    default: return 'unknown cmd';
+  }
+}
+function setMode(s, m) {
+  const here = { lat: s.lat, lon: s.lon };
+  if (!MODES.includes(m)) return 'unknown mode';
+  if (m !== 'MANUAL' && !s.armed) return 'arm first';
+  if (m !== 'MANUAL' && m !== 'HEADING_HOLD' && !s.fix) return 'no GPS fix';
+  if (m === 'MISSION' && !s.wps.length) return 'no mission uploaded';
+  if (m === 'RTH' && !s.home) return 'no home set';
+  if (m !== 'MANUAL' && s.fence.length && !s.fix) return 'no GPS fix (needed with a keep-in area)';
+  if (m !== 'MANUAL' && !inFence(s, here)) return 'outside the keep-in area';
+  if (m === 'MISSION' && s.mode !== 'MISSION') { s.leg = here; if (s.wp >= s.wps.length) s.wp = 0; }
+  if (m === 'LOITER') s.loiter = here;
+  s.mode = m;
+  return '';
+}
+
+function simCreate(lat, lon) {
+  return { lat, lon, psi: 0, r: 0, delta: 0, v: 0, sog: 0, cog: 0, x: 0, psiD: 0, armed: false, mode: 'MANUAL', th: 0, ts: 2,
+    wps: [], wp: 0, leg: null, home: null, loiter: null, soc: 1, I: 0, V: 16.8, roll: 0, pitch: 0, u: 0, t: 0,
+    fix: true, sensorsOk: true, hb: null, ack: '', ack_t: 0, err: '', noise: 1,
+    fence: [], margin: 20, wasIn: true, safe: null, aground: false, fsN: 0 };
+}
+const simFailsafe = (s, e) => { s.ack = 'FAILSAFE'; s.ack_t = -(++s.fsN); s.err = e; };  // negative ack_t: unique per event
+// Simulator only: put the boat somewhere else (dragged on the chart). It starts there at rest, and afloat again.
+function simRelocate(s, lat, lon) {
+  Object.assign(s, { lat, lon, v: 0, r: 0, sog: 0, aground: false, leg: { lat, lon }, safe: null, wasIn: true });
+}
+// The sim's answer to a command, reported back in telemetry as ack / ack_t / err.
+function simCommand(s, c) {
+  const e = applyCmd(s, c);
+  if (!c || c.cmd !== 'CMD_HEARTBEAT') { s.ack = String(c && c.cmd); s.ack_t = c && num(c.timestamp) ? c.timestamp : 0; s.err = e; }
+  return e;
+}
+function simStep(s, dt) {
+  if (s.aground) { s.v = s.r = s.sog = s.u = 0; return; }
+  const fe = fenceCheck(s);
+  if (fe) simFailsafe(s, fe);
+  const here = { lat: s.lat, lon: s.lon };
+  let psiD = s.psi, vCmd = 0;
+  s.x = 0;
+  if (s.armed) switch (s.mode) {
+    case 'HEADING_HOLD': psiD = s.th; vCmd = s.ts; break;
+    case 'MISSION': {
+      if (distBrg(here, s.wps[s.wp]).d < WP_ACCEPT_M) { s.leg = s.wps[s.wp]; s.wp++; }
+      if (s.wp >= s.wps.length) { s.mode = 'LOITER'; s.loiter = s.wps[s.wps.length - 1]; break; }
+      const b = s.wps[s.wp];
+      s.x = xte(s.leg, b, here); psiD = losHeading(s.leg, b, here); vCmd = s.ts; break;
+    }
+    case 'RTH': {
+      const h = distBrg(here, s.home);
+      if (h.d < WP_ACCEPT_M) { s.mode = 'LOITER'; s.loiter = s.home; }
+      psiD = h.brg; vCmd = s.ts; break;
+    }
+    case 'LOITER': {  // station keeping: steer back to the point, slow down as it closes
+      const l = distBrg(here, s.loiter);
+      if (l.d > 3) psiD = l.brg;
+      vCmd = Math.min(s.ts, l.d * 0.08); break;
+    }
+  }
+  s.psiD = psiD;
+  const steer = s.armed && s.mode !== 'MANUAL';
+  const dCmd = steer ? clamp(SIM.KP * wrap180(psiD - s.psi) - SIM.KD * s.r, -RUDDER_MAX, RUDDER_MAX) : 0;
+  s.delta += clamp(dCmd - s.delta, -SIM.RUDDER_RATE * dt, SIM.RUDDER_RATE * dt);
+  s.r += (SIM.K_PER_MS * s.v * s.delta - s.r) / SIM.T * dt;
+  s.psi = wrap360(s.psi + s.r * dt);
+  const vDot = (vCmd - s.v) / SIM.TV;
+  s.v = Math.max(0, s.v + vDot * dt);
+  s.u = Math.round(100 * vCmd / SPEED_MAX);
+  const vx = s.v * Math.sin(s.psi * D2R) + SIM.CUR_MS * Math.sin(SIM.CUR_DIR * D2R);
+  const vy = s.v * Math.cos(s.psi * D2R) + SIM.CUR_MS * Math.cos(SIM.CUR_DIR * D2R);
+  s.sog = Math.hypot(vx, vy);
+  if (s.sog > 0.05) s.cog = wrap360(Math.atan2(vx, vy) / D2R);
+  s.lat += vy * dt / R_EARTH / D2R;
+  s.lon += vx * dt / (R_EARTH * Math.cos(s.lat * D2R)) / D2R;
+  if (s.fence.length && fenceDist(s.fence, s) < 0) {  // the sim's land: everything outside the keep-in outline
+    s.aground = true; s.armed = false; s.mode = 'MANUAL'; s.v = s.r = s.sog = 0;
+    simFailsafe(s, 'AGROUND: the hull crossed the shoreline. Restart the simulator.');
+  }
+  // 4S pack: propulsion ~v^2, rudder servo load, avionics floor; terminal voltage sags with current
+  s.I = 0.35 + 2.5 * s.v * s.v + 0.015 * Math.abs(s.delta) * s.v + s.noise * (Math.random() - 0.5) * 0.2;
+  s.soc = Math.max(0, s.soc - s.I * dt / 3600 / SIM.CAP_AH);
+  s.V = 13.2 + 3.6 * s.soc - 0.06 * s.I;
+  s.t += dt;
+  s.roll = clamp(0.4 * s.v * s.r, -25, 25) + s.noise * 1.2 * Math.sin(0.9 * s.t);
+  s.pitch = 0.4 * s.v - 1.5 * vDot + s.noise * 0.8 * Math.sin(0.6 * s.t + 1);
+}
+function simTelemetry(s) {
+  return { lat: s.lat, lon: s.lon, heading: s.psi, cog: s.cog, speed: s.sog, rudder: s.delta, xte: s.x,
+    voltage: s.V, current: s.I, roll: s.roll, pitch: s.pitch, mode: s.mode, armed: s.armed,
+    active_wp: s.mode === 'MISSION' ? s.wp + 1 : 0, target_heading: s.th, target_speed: s.ts, psi_d: s.psiD,
+    sats: 14, fix: s.fix, yaw_rate: s.r, motor: s.u, can_ok: true, stm_en: s.armed && s.mode !== 'MANUAL',
+    home: s.home ? [s.home.lat, s.home.lon] : null, ack: s.ack, ack_t: s.ack_t, err: s.err, hb: s.hb,
+    fence_n: s.fence.length, fence_m: s.margin, fence_d: s.fence.length ? fenceDist(s.fence, s) : null };
+}
+
+function selftest() {
+  const out = [], ok = (c, m) => out.push((c ? 'PASS ' : 'FAIL ') + m), near = (a, b, t) => Math.abs(a - b) <= t;
+  const o = { lat: 0, lon: 0 };
+  let r = distBrg(o, { lat: 1, lon: 0 });
+  ok(near(r.d, 111195, 5) && near(r.brg, 0, 1e-9), 'distBrg: 1 deg north = 111.2 km at 000');
+  ok(near(distBrg(o, { lat: 0, lon: 1 }).brg, 90, 1e-9) && near(distBrg(o, { lat: -1, lon: -1 }).brg, 225, 0.01), 'distBrg: bearings 090 and 225');
+  ok(wrap180(190) === -170 && wrap360(-10) === 350 && wrap180(-190) === 170, 'wrap180 / wrap360');
+  const a = { lat: 0, lon: 0 }, b = { lat: 0.01, lon: 0 }, p = { lat: 0.005, lon: 0.0001 };
+  ok(near(xte(a, b, p), 11.12, 0.05) && near(xte(a, b, { lat: 0.005, lon: -0.0001 }), -11.12, 0.05), 'xte: +11.1 m starboard, -11.1 m port');
+  ok(near(losHeading(a, b, p), 360 - Math.atan2(11.12, LOS_LOOKAHEAD_M) / D2R, 0.1), 'LOS turns back to port when right of track');
+  const s = simCreate(0, 0); s.noise = 0;
+  ok(applyCmd(s, { cmd: 'CMD_MODE', mode: 'HEADING_HOLD' }) === 'arm first', 'interlock: modes need ARM');
+  ok(applyCmd(s, { cmd: 'CMD_ARM', armed: true }) === '' && s.armed && s.home, 'ARM accepted, home set at arming point');
+  ok(applyCmd(s, { cmd: 'CMD_MODE', mode: 'MISSION' }) === 'no mission uploaded', 'interlock: MISSION needs waypoints');
+  ok(applyCmd(s, { cmd: 'CMD_SETPOINT', target_heading: 400, target_speed: 1 }) !== '', 'setpoint range check');
+  ok(applyCmd(s, { cmd: 'CMD_UPLOAD_MISSION', waypoints: [{ seq: 1, lat: 91, lon: 0 }] }) !== '', 'bad waypoint rejected');
+  ok(applyCmd(s, { cmd: 'CMD_NOPE' }) === 'unknown cmd', 'unknown command rejected');
+  ok(applyCmd(s, { cmd: 'CMD_ESTOP' }) === '' && !s.armed && s.mode === 'MANUAL', 'E-STOP: disarmed, MANUAL');
+  applyCmd(s, { cmd: 'CMD_ARM', armed: true });
+  applyCmd(s, { cmd: 'CMD_SETPOINT', target_heading: 90, target_speed: 2 });
+  applyCmd(s, { cmd: 'CMD_MODE', mode: 'HEADING_HOLD' });
+  for (let i = 0; i < 60 * 20; i++) simStep(s, 0.05);
+  ok(Math.abs(wrap180(s.psi - 90)) < 2 && near(s.v, 2, 0.05), 'closed loop: heading hold settles on 090 at 2 m/s');
+  const w = [[0.0015, 0.0015], [0.0015, -0.0005], [0, 0]].map(([dl, dn], i) => ({ seq: i + 1, lat: s.lat + dl, lon: s.lon + dn }));
+  applyCmd(s, { cmd: 'CMD_UPLOAD_MISSION', waypoints: w });
+  ok(applyCmd(s, { cmd: 'CMD_START_MISSION' }) === '' && s.mode === 'MISSION', 'START_MISSION accepted');
+  let maxX = 0, tMission = 0;
+  for (let i = 0; i < 600 * 20 && s.mode === 'MISSION'; i++) { simStep(s, 0.05); tMission += 0.05; if (s.wp >= 1) maxX = Math.max(maxX, Math.abs(s.x)); }
+  ok(s.mode === 'LOITER' && distBrg(s, w[2]).d < 20, `closed loop: 3-leg mission flown in ${tMission.toFixed(0)} s, then LOITER`);
+  ok(maxX < 25, `XTE on legs 2-3 stays under 25 m (max ${maxX.toFixed(1)} m)`);
+  ok(applyCmd(s, { cmd: 'CMD_MODE', mode: 'RTH' }) === '' && s.mode === 'RTH', 'RTH accepted with home set');
+
+  // keep-in area: a ~200 m square of water around the start
+  const sq = [[-0.0009, -0.0009], [-0.0009, 0.0009], [0.0009, 0.0009], [0.0009, -0.0009]].map(([a, b]) => ({ lat: a, lon: b }));
+  ok(near(fenceDist(sq, { lat: 0, lon: 0 }), 100.1, 0.2) && fenceDist(sq, { lat: 0, lon: 0.0012 }) < 0, 'fenceDist: +100 m at the centre, negative on land');
+  ok(legClearance(sq, { lat: 0, lon: 0 }, { lat: 0, lon: 0.0012 }) === -1 && near(legClearance(sq, { lat: -0.0005, lon: 0 }, { lat: 0.0005, lon: 0 }), 44.5, 0.3),
+    'legClearance: crossing the shore = -1, inside = closest approach');
+  ok(fenceSelfCross([sq[0], sq[2], sq[1], sq[3]]) && !fenceSelfCross(sq), 'self-crossing outline detected');
+  const k = simCreate(0, 0); k.noise = 0;
+  applyCmd(k, { cmd: 'CMD_ARM', armed: true });
+  applyCmd(k, { cmd: 'CMD_UPLOAD_MISSION', waypoints: [{ seq: 1, lat: 0, lon: 0.00085 }] });
+  ok(/WP1/.test(applyCmd(k, { cmd: 'CMD_UPLOAD_FENCE', points: sq, margin: 15 })), 'fence refused while a mission WP sits by its shore');
+  applyCmd(k, { cmd: 'CMD_UPLOAD_MISSION', waypoints: [] });
+  ok(applyCmd(k, { cmd: 'CMD_UPLOAD_FENCE', points: sq, margin: 15 }) === '' && k.fence.length === 4, 'fence accepted');
+  ok(/outside/.test(applyCmd(k, { cmd: 'CMD_UPLOAD_MISSION', waypoints: [{ seq: 1, lat: 0, lon: 0.00085 }] })), 'WP 5 m from the shore refused');
+  applyCmd(k, { cmd: 'CMD_SETPOINT', target_heading: 90, target_speed: 2.5 });
+  applyCmd(k, { cmd: 'CMD_MODE', mode: 'HEADING_HOLD' });  // straight at the east shore, current pushing that way too
+  let minD = Infinity;
+  for (let i = 0; i < 180 * 20; i++) { simStep(k, 0.05); minD = Math.min(minD, fenceDist(sq, k)); }
+  ok(k.mode === 'LOITER' && !k.aground && /keep-in/.test(k.err), 'driving at the shore: turned back, LOITER, not aground');
+  ok(minD > 0, `never crossed the shoreline (closest ${minD.toFixed(1)} m with a 15 m margin)`);
+  const g = simCreate(0, 0); g.noise = 0; g.fence = sq; g.lat = 0.001; g.lon = 0; simStep(g, 0.05);  // on land
+  simRelocate(g, 0.0002, 0.0001); simStep(g, 0.05);
+  ok(g.aground === false && near(g.lat, 0.0002, 1e-6), 'dragging a grounded sim boat back into the water refloats it');
+  const edge = simCreate(0, 0.0008); edge.fence = sq; edge.armed = true;  // 11 m from the shore: in the water, inside the margin
+  ok(/outside the keep-in/.test(setMode(edge, 'HEADING_HOLD')), 'steering modes refused inside the shore margin');
+  return out;
+}
+</script>
+
+<script>
+// ---- UI ----
+const $ = id => document.getElementById(id);
+const DEMO = { lat: 13.6513, lon: 100.4964 };     // Bangkok test site: map start and simulator spawn point
+// Colleagues' copy: index.html#view=<topic prefix>, opened anywhere. It talks to the broker itself (secure WebSocket,
+// no Node-RED): it sees all telemetry and can E-STOP. Nothing else, no heartbeats: the vessel refuses unsigned commands.
+const VIEW = (location.hash.match(/^#view=([\w-]{4,64})$/) || [])[1];
+const VIEW_BROKER = 'wss://broker.emqx.io:8084/mqtt';
+const PUBLISHED = location.protocol === 'https:' && !VIEW;  // the shared copy: no Node-RED in reach, no file downloads
+const AUTO_DEMO = PUBLISHED || location.hash === '#demo';  // open on a running demo mission
+const KN = 1.943844;
+const fmtS = (x, d = 1) => num(x) ? (x < 0 ? '−' : '+') + Math.abs(x).toFixed(d) : '--';
+const fmtDist = d => !num(d) ? '--' : d < 1000 ? Math.round(d) + ' m' : (d / 1000).toFixed(2) + ' km';
+const fmt3 = x => num(x) ? String(Math.round(wrap360(x)) % 360).padStart(3, '0') : '---';
+const fmtLat = x => num(x) ? Math.abs(x).toFixed(6) + '° ' + (x < 0 ? 'S' : 'N') : '--';
+const fmtLon = x => num(x) ? Math.abs(x).toFixed(6) + '° ' + (x < 0 ? 'W' : 'E') : '--';
+
+// ---- compass card: ticks every 5 deg, numbers every 30 (tens of degrees, card style), N in red ----
+(function buildRose() {
+  let s = '';
+  for (let d = 0; d < 360; d += 5)
+    s += `<line transform="rotate(${d})" y1="-104" y2="${-104 + (d % 30 ? d % 10 ? 5 : 9 : 14)}" class="${d % 30 ? 'tk' : 'tk tk-major'}"/>`;
+  for (let d = 0; d < 360; d += 30) {
+    const t = { 0: 'N', 90: 'E', 180: 'S', 270: 'W' }[d] ?? String(d / 10);
+    s += `<text transform="rotate(${d}) translate(0 -76)" class="tl${d % 90 ? '' : ' tl-card'}${d ? '' : ' tl-n'}">${t}</text>`;
+  }
+  $('roseTicks').innerHTML = s;
+})();
+
+// ---- console ----
+const conEl = $('console');
+let conPaused = false;
+function log(kind, text) {
+  if (conPaused && kind === 'RX') return;
+  const d = document.createElement('div'), t = new Date();
+  d.className = 'log-' + kind.toLowerCase();
+  d.textContent = `${t.toTimeString().slice(0, 8)}.${String(t.getMilliseconds()).padStart(3, '0')} ${kind.padEnd(3)} ${text.length > 400 ? text.slice(0, 400) + '…' : text}`;
+  const stick = conEl.scrollTop + conEl.clientHeight >= conEl.scrollHeight - 4;
+  conEl.append(d);
+  while (conEl.childElementCount > 200) conEl.firstChild.remove();
+  if (stick) conEl.scrollTop = conEl.scrollHeight;
+}
+
+// ---- map ----
+const map = L.map('map', { zoomControl: true }).setView([DEMO.lat, DEMO.lon], 17);
+const layers = {
+  nautical: L.layerGroup([  // keyless dark canvas (CARTO answers "API key required" without a Referer) + seamarks
+    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', { maxNativeZoom: 16, maxZoom: 20, attribution: 'Base © Esri' }),
+    L.tileLayer('https://tiles.openseamap.org/seamark/{z}/{x}/{y}.png', { maxNativeZoom: 18, maxZoom: 20, attribution: '© OpenSeaMap' }),
+  ]),
+  satellite: L.layerGroup([  // free hybrid, no key: Esri imagery + Esri road and place labels (native tiles up to z19)
+    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxNativeZoom: 19, maxZoom: 20, attribution: 'Imagery: Esri, Maxar, Earthstar Geographics, GIS User Community' }),
+    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}', { maxNativeZoom: 19, maxZoom: 20 }),
+    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}', { maxNativeZoom: 19, maxZoom: 20, attribution: 'Labels © Esri' }),
+  ]),
+  osm: L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap contributors' }),
+};
+let layerNow = 'satellite';  // opens on the satellite hybrid
+layers.satellite.addTo(map);
+function setLayer(k) {
+  map.removeLayer(layers[layerNow]); layers[k].addTo(map); layerNow = k;
+  document.querySelectorAll('#layerBtns .mbtn').forEach(b => b.classList.toggle('on', b.dataset.layer === k));
+  $('gLogo').hidden = k !== 'google';
+  if (k === 'google') gViewport(); else gAttrib('');
+}
+$('layerBtns').addEventListener('click', e => {
+  const k = e.target.closest('button')?.dataset.layer;
+  if (k === 'google') {  // no key yet, or clicked while shown: open the key box
+    const key = gLoad().key;
+    return layerNow === 'google' || !key ? gDialog() : showGoogle(key).catch(err => { log('ERR', gHint(err)); gDialog(gHint(err)); });
+  }
+  if (k && k !== layerNow) setLayer(k);
+});
+
+// ---- Google satellite via the Map Tiles API. The key is the user's own, kept in this browser only. ----
+// A session token lasts two weeks, so it is stored with the key and reused instead of created on every visit.
+const G_STORE = 'gcs.googleTiles';  // {key, session, expiry}
+const gLoad = () => { try { return JSON.parse(localStorage.getItem(G_STORE)) || {}; } catch { return {}; } };
+const gSave = v => { try { v ? localStorage.setItem(G_STORE, JSON.stringify(v)) : localStorage.removeItem(G_STORE); } catch {} };
+const esc = s => String(s).replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch]);
+const gHint = err => `Google refused the key: ${err.message.replace(/\.+$/, '')}.` +
+  (location.protocol === 'file:' ? ' If the key is restricted to a website, open the GCS at http://localhost:1880/ instead of from disk.' : '');
+let gQuery = '', gCopy = '';
+async function gSession(key) {
+  const s = gLoad();
+  if (s.key === key && s.session && +s.expiry * 1000 > Date.now() + 3600e3) return s.session;
+  const r = await fetch('https://tile.googleapis.com/v1/createSession?key=' + encodeURIComponent(key), {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mapType: 'satellite', language: 'en-US', region: 'TH' }) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || !j.session) throw new Error(j.error?.message || `HTTP ${r.status}`);
+  gSave({ key, session: j.session, expiry: j.expiry });
+  return j.session;
+}
+async function showGoogle(key) {
+  gQuery = `session=${encodeURIComponent(await gSession(key))}&key=${encodeURIComponent(key)}`;
+  if (layerNow === 'google') map.removeLayer(layers.google);  // new key: swap the layer in place
+  layers.google = L.tileLayer(`https://tile.googleapis.com/v1/2dtiles/{z}/{x}/{y}?${gQuery}`, { maxZoom: 22, maxNativeZoom: 19 })
+    .once('tileerror', () => log('ERR', 'Some Google tiles did not load: quota, key restriction, or no imagery at this zoom'));
+  setLayer('google');
+  updGBtn();
+}
+function gAttrib(text) {  // Google's copyright line, in full, in the attribution corner
+  if (gCopy) map.attributionControl.removeAttribution(gCopy);
+  gCopy = text ? esc(text) : '';
+  if (gCopy) map.attributionControl.addAttribution(gCopy);
+}
+// Per view: the copyright to show, and the deepest zoom Google has imagery for here (deeper tiles would be blank)
+async function gViewport() {
+  if (layerNow !== 'google') return;
+  const b = map.getBounds(), lat = map.getCenter().lat, lng = wrap180(map.getCenter().lng), la = v => clamp(v, -89.99, 89.99);
+  try {
+    const r = await fetch(`https://tile.googleapis.com/tile/v1/viewport?${gQuery}&zoom=${map.getZoom()}` +
+      `&north=${la(b.getNorth())}&south=${la(b.getSouth())}&east=${wrap180(b.getEast())}&west=${wrap180(b.getWest())}`);
+    const j = await r.json();
+    if (layerNow !== 'google') return;
+    gAttrib(j.copyright || 'Imagery © Google');
+    const mz = Math.max(...(j.maxZoomRects || []).filter(q => lat <= q.north && lat >= q.south && lng <= q.east && lng >= q.west).map(q => q.maxZoom));
+    if (isFinite(mz) && mz !== layers.google.options.maxNativeZoom) { layers.google.options.maxNativeZoom = mz; layers.google.redraw(); }
+  } catch { gAttrib('Imagery © Google'); }
+}
+map.on('moveend', gViewport);
+function gDialog(status = '') {
+  $('gKey').value = gLoad().key || '';
+  $('gStatus').textContent = status;
+  $('gDel').hidden = !gLoad().key;
+  $('gDlg').showModal();
+}
+function updGBtn() {
+  const b = document.querySelector('#layerBtns [data-layer=google]'), has = !!gLoad().key;
+  b.classList.toggle('is-nokey', !has);
+  b.disabled = PUBLISHED;  // the shared page cannot load outside map tiles
+  b.title = PUBLISHED ? 'Google imagery works only in the GCS on your own computer'
+    : has ? 'Google satellite. Click again while it is shown to change or remove the key.' : 'Google satellite: add your Maps Platform API key';
+}
+$('gForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const key = $('gKey').value.trim();
+  if (!/^[\w-]{30,}$/.test(key)) return void ($('gStatus').textContent = 'That does not look like a Google API key (they start with AIza and are 39 characters).');
+  $('gStatus').textContent = 'Checking the key with Google...';
+  try { await showGoogle(key); $('gDlg').close(); log('SYS', 'Google satellite layer on'); }
+  catch (err) { $('gStatus').textContent = gHint(err); }
+});
+$('gDel').onclick = () => {
+  if (layerNow === 'google') setLayer('satellite');
+  delete layers.google; gSave(null); updGBtn(); $('gDlg').close();
+  log('SYS', 'Google key removed from this browser');
+};
+$('gCancel').onclick = () => $('gDlg').close();
+updGBtn();
+
+const ship = L.marker([DEMO.lat, DEMO.lon], { keyboard: false, zIndexOffset: 1000, icon: L.divIcon({
+  className: 'ship-icon', iconSize: [56, 56], iconAnchor: [28, 28],
+  html: '<div class="ship-rot"><svg viewBox="-28 -28 56 56" width="56" height="56"><line y1="-14" y2="-28" stroke="#06b6d4" stroke-width="2" stroke-dasharray="3 2"/><path d="M0,-14 L7,-4 L7,12 L-7,12 L-7,-4 Z" fill="#06b6d4" fill-opacity=".35" stroke="#e0f7fa" stroke-width="1.5"/><circle r="2" fill="#e0f7fa"/></svg></div>' }) });
+const homeMk = L.marker([0, 0], { interactive: false, keyboard: false, icon: L.divIcon({ className: 'home-icon', iconSize: [22, 22], iconAnchor: [11, 11], html: '<span>H</span>' }) });
+const trail = L.polyline([], { color: '#06b6d4', weight: 2, opacity: .55, interactive: false }).addTo(map);
+const routeLine = L.polyline([], { color: '#06b6d4', weight: 2, dashArray: '7 6', interactive: false }).addTo(map);
+// Guidance vector: vessel -> active waypoint (MISSION) or home (RTH), labelled with the same BRG / DIST as the nav panel
+const toTarget = L.polyline([], { color: '#f59e0b', weight: 2, dashArray: '8 6', interactive: false }).addTo(map);
+const guideLbl = L.marker([0, 0], { interactive: false, keyboard: false, zIndexOffset: 900,
+  icon: L.divIcon({ className: 'leg-icon guide', iconSize: [0, 0], html: '<span></span>' }) });
+const legLabels = L.layerGroup().addTo(map);
+
+// Simulator only: drag the boat to put it somewhere else; home is set where it is dropped.
+let shipDragging = false;
+function syncShipDrag() {  // only the simulator's boat can be picked up
+  if (!ship.dragging) return;  // not on the chart yet
+  sim ? ship.dragging.enable() : ship.dragging.disable();
+  ship.getElement().title = sim ? 'Drag to move the simulated boat. Home is set where you drop it.' : '';
+}
+ship.on('dragstart', () => { shipDragging = true; });
+ship.on('dragend', () => {
+  shipDragging = false;
+  if (!sim) return;
+  const p = ship.getLatLng(), lat = +p.lat.toFixed(7), lon = +p.lng.toFixed(7);
+  if (sim.fence.length && fenceDist(sim.fence, { lat, lon }) < 0) {
+    ship.setLatLng([sim.lat, sim.lon]);
+    return log('ERR', 'That is on land: drop the boat inside the keep-in area');
+  }
+  simRelocate(sim, lat, lon);
+  trail.setLatLngs([]);
+  log('SYS', `Simulated boat moved to ${fmtLat(lat)} ${fmtLon(lon)}`);
+  sendCmd({ cmd: 'CMD_SET_HOME', lat, lon });
+});
+
+let follow = true;
+function setFollow(on) { follow = on; $('btnFollow').classList.toggle('on', on); }
+$('btnFollow').onclick = () => { setFollow(!follow); if (follow && lastPos) map.panTo([lastPos.lat, lastPos.lon]); };
+$('btnCenter').onclick = () => lastPos && map.setView([lastPos.lat, lastPos.lon], Math.max(map.getZoom(), 16));
+map.on('dragstart', () => setFollow(false));
+$('btnTrailClr').onclick = () => trail.setLatLngs([]);
+
+// ---- route planner ----
+let route = [], routeUploaded = false, activeWp = 0;
+// Upload state, set from the vessel's answer: routeSentT = timestamp of the upload sent, routeRes = '' (no answer yet),
+// 'ok', 'no answer', or the vessel's reason for refusing it. Same pair for the keep-in area below.
+let routeSentT = 0, routeRes = '';
+const routeDirty = () => { routeUploaded = false; routeSentT = 0; routeRes = ''; };
+const wpIcon = n => L.divIcon({ className: 'wp-icon', iconSize: [40, 20], iconAnchor: [20, 10], html: `<span>WP${n}</span>` });
+function addWp(ll) {
+  if (route.length >= MAX_WPS) return log('SYS', `Route limit is ${MAX_WPS} waypoints`);
+  const w = { lat: ll.lat, lon: ll.lng };
+  w.m = L.marker(ll, { draggable: true, icon: wpIcon(route.length + 1) }).addTo(map);
+  w.m.on('drag', e => { const p = e.target.getLatLng(); w.lat = p.lat; w.lon = p.lng; routeDirty(); renderRoute(); });
+  w.m.on('contextmenu', () => removeWp(route.indexOf(w)));
+  route.push(w); routeDirty(); renderRoute();
+}
+function removeWp(i) {
+  if (i < 0) return;
+  map.removeLayer(route[i].m); route.splice(i, 1);
+  route.forEach((w, j) => w.m.setIcon(wpIcon(j + 1)));
+  routeDirty(); activeWp = 0; renderRoute();
+}
+function renderRoute() {
+  routeLine.setLatLngs(route.map(w => [w.lat, w.lon]));
+  legLabels.clearLayers();
+  let total = 0, rows = '';
+  route.forEach((w, i) => {
+    const from = i ? route[i - 1] : lastPos, leg = from ? distBrg(from, w) : null;
+    if (i) {
+      total += leg.d;
+      L.marker([(from.lat + w.lat) / 2, (from.lon + w.lon) / 2], { interactive: false, keyboard: false,
+        icon: L.divIcon({ className: 'leg-icon', iconSize: [0, 0], html: `<span>${fmt3(leg.brg)}° · ${fmtDist(leg.d)}</span>` }) }).addTo(legLabels);
+    }
+    rows += `<div class="wp-row${i + 1 === activeWp ? ' is-active' : ''}"><span class="wp-n">WP${i + 1}</span><span>${leg ? fmt3(leg.brg) + '°' : '---°'}</span><span>${leg ? fmtDist(leg.d) : '--'}${i ? '' : ' <small style="color:var(--mute)">from vessel</small>'}</span><button class="wp-del" data-i="${i}" aria-label="Delete WP${i + 1}">×</button></div>`;
+    w.m.getElement()?.classList.toggle('is-active', i + 1 === activeWp);
+  });
+  const issues = routeIssues();
+  route.forEach((w, i) => w.m.getElement()?.classList.toggle('is-bad', issues.some(t => t.wp.includes(i + 1))));
+  $('routeIssues').hidden = !issues.length;
+  $('routeIssues').replaceChildren(...issues.map(t => Object.assign(document.createElement('div'), { textContent: t.text })));
+  $('btnUpload').disabled = !!issues.length;
+  $('wpList').innerHTML = rows || '<p class="hint">No waypoints yet. Click the chart to drop WP1. Drag a waypoint to move it, right-click to delete.</p>';
+  $('routeTotal').textContent = fmtDist(total);
+  const st = $('routeState');
+  const refused = routeRes && routeRes !== 'ok';
+  st.textContent = !route.length ? 'empty' : issues.length ? 'touches shore' : routeUploaded ? 'uploaded'
+    : routeRes === 'no answer' ? 'no answer' : refused ? 'refused' : routeSentT ? 'waiting for vessel' : 'not uploaded';
+  st.className = 'tag' + (!route.length ? '' : routeUploaded && !issues.length ? ' tag-ok' : refused || issues.length ? ' tag-bad' : ' tag-warn');
+  $('routeMsg').hidden = !refused || !route.length;
+  $('routeMsg').textContent = routeRes === 'no answer' ? 'Nothing replied. On LIVE WS, power the rig or switch on the fake rig in Node-RED.'
+    : refused ? 'The vessel refused it: ' + routeRes : '';
+  $('btnClear').disabled = !route.length;
+  updateControls();
+}
+$('wpList').addEventListener('click', e => { if (e.target.dataset.i) removeWp(+e.target.dataset.i); });
+let clickMode = 'wp';  // what a click on the chart adds: 'wp', 'fence' or 'off'
+map.on('click', e => clickMode === 'wp' ? addWp(e.latlng) : clickMode === 'fence' ? addFencePt(e.latlng) : null);
+$('clickMode').addEventListener('click', e => {
+  const m = e.target.closest('button')?.dataset.click;
+  if (!m) return;
+  clickMode = m;
+  $('clickMode').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.click === m));
+});
+function uploadRoute() {
+  if (!route.length) return log('SYS', 'Route is empty: click the chart to add waypoints');
+  const issues = routeIssues();
+  if (issues.length) return log('ERR', 'Route not uploaded: ' + issues.map(t => t.text).join('; '));
+  const waypoints = route.map((w, i) => ({ seq: i + 1, lat: +w.lat.toFixed(7), lon: +w.lon.toFixed(7) }));
+  const t = sendCmd({ cmd: 'CMD_UPLOAD_MISSION', waypoints });
+  if (t) { routeDirty(); routeSentT = t; renderRoute(); }
+}
+$('btnUpload').onclick = uploadRoute;
+$('btnStart').onclick = () => sendCmd({ cmd: 'CMD_START_MISSION' });
+$('btnClear').onclick = () => {
+  route.forEach(w => map.removeLayer(w.m)); route = []; activeWp = 0;
+  if (sim || (ws && ws.readyState === WebSocket.OPEN)) sendCmd({ cmd: 'CMD_UPLOAD_MISSION', waypoints: [] });  // vessel drops it too
+  else log('SYS', 'Route cleared here only: no link to the vessel');
+  routeDirty(); renderRoute();
+};
+
+// ---- keep-in area: the water, outlined on the chart. The vessel enforces it; the checks here stop a route
+// that touches the shore before it is sent. ----
+let fence = [], fenceSentT = 0, fenceRes = '';
+const fencePoly = L.polygon([], { color: '#10b981', weight: 2, dashArray: '6 5', fillColor: '#10b981', fillOpacity: .07, interactive: false }).addTo(map);
+const fenceIcon = L.divIcon({ className: 'fence-v', iconSize: [12, 12], iconAnchor: [6, 6] });
+const fenceMargin = () => +$('fenceMargin').value;
+function addFencePt(ll) {
+  if (fence.length >= MAX_FENCE) return log('SYS', `The keep-in outline can have up to ${MAX_FENCE} corners`);
+  const p = { lat: ll.lat, lon: ll.lng };
+  p.m = L.marker(ll, { draggable: true, icon: fenceIcon, zIndexOffset: 400 }).addTo(map);
+  p.m.on('drag', e => { const q = e.target.getLatLng(); p.lat = q.lat; p.lon = q.lng; fenceChanged(); });
+  p.m.on('contextmenu', () => { map.removeLayer(p.m); fence.splice(fence.indexOf(p), 1); fenceChanged(); });
+  fence.push(p); fenceChanged();
+}
+function fenceChanged() { fenceSentT = 0; fenceRes = ''; renderFence(); renderRoute(); }
+function renderFence() {
+  fencePoly.setLatLngs(fence.map(p => [p.lat, p.lon]));
+  const ready = fence.length >= 3, refused = fenceRes && fenceRes !== 'ok' && fenceRes !== 'no answer';
+  const active = ready && fenceSentT && !refused && T.fence_n === fence.length && T.fence_m === fenceMargin();
+  const st = $('fenceState');
+  st.textContent = !fence.length ? 'none' : !ready ? `${fence.length} of 3+ corners` : active ? 'active on vessel'
+    : fenceRes === 'no answer' ? 'no answer' : refused ? 'refused' : fenceSentT ? 'waiting for vessel' : 'not uploaded';
+  st.className = 'tag' + (!fence.length ? '' : active ? ' tag-ok' : refused || fenceRes === 'no answer' ? ' tag-bad' : ' tag-warn');
+  const msg = fenceRes === 'no answer' ? 'Nothing replied. On LIVE WS, power the rig or switch on the fake rig in Node-RED.'
+    : refused ? `The vessel refused it: ${fenceRes}.` + (sim && /home|WP/.test(fenceRes)
+      ? ' In the simulator, drag the boat inside the area first (home moves with it), and keep the route inside.' : '') : '';
+  $('fenceMsg').hidden = !msg; $('fenceMsg').textContent = msg;
+  $('btnFenceUp').disabled = !ready;
+  $('btnFenceClr').disabled = !fence.length;
+}
+// Where the route is on, or too near, the shore: [{wp: [WP numbers], text}]
+function routeIssues() {
+  if (fence.length < 3) return [];
+  const m = fenceMargin(), out = [];
+  route.forEach((w, i) => {
+    const d = fenceDist(fence, w), c = i ? legClearance(fence, route[i - 1], w) : Infinity;
+    if (d < m) out.push({ wp: [i + 1], text: d < 0 ? `WP${i + 1} is on land` : `WP${i + 1} is ${Math.round(d)} m from the shore (margin ${m} m)` });
+    if (c < m) out.push({ wp: [i, i + 1], text: c < 0 ? `Leg WP${i}→WP${i + 1} crosses the shore` : `Leg WP${i}→WP${i + 1} passes ${Math.round(c)} m from the shore` });
+  });
+  return out;
+}
+$('fenceMargin').oninput = fenceChanged;
+$('btnFenceUp').onclick = () => {
+  if (fenceSelfCross(fence)) return log('ERR', 'The keep-in outline crosses itself: drag the corners so no edges cross');
+  const m = fenceMargin();
+  if (!(m >= 3 && m <= 100)) return log('ERR', 'The shore margin must be 3-100 m');
+  const t = sendCmd({ cmd: 'CMD_UPLOAD_FENCE', points: fence.map(p => ({ lat: +p.lat.toFixed(6), lon: +p.lon.toFixed(6) })), margin: m });
+  if (t) { fenceSentT = t; fenceRes = ''; renderFence(); }
+};
+// The vessel's answer to an upload (from its ack, or straight from the simulator): 'ok' or its reason for refusing.
+function cmdResult(cmd, t, err) {
+  if (cmd === 'CMD_UPLOAD_FENCE' && t === fenceSentT) { fenceRes = err || 'ok'; renderFence(); }
+  if (cmd === 'CMD_UPLOAD_MISSION' && t === routeSentT) { routeRes = err || 'ok'; routeUploaded = !err; renderRoute(); }
+}
+$('btnFenceClr').onclick = () => {
+  fence.forEach(p => map.removeLayer(p.m)); fence = [];
+  if (sim || (ws && ws.readyState === WebSocket.OPEN)) sendCmd({ cmd: 'CMD_UPLOAD_FENCE', points: [], margin: fenceMargin() });  // vessel drops it too
+  fenceChanged();
+};
+
+// ---- links: WebSocket or the built-in sim, one at a time ----
+let ws = null, wantWs = false, wsTimer = null, wsWasOpen = false;
+let sim = null, simTimer = null;  // sim !== null = the simulator is the source
+let pending = [];  // commands sent and not yet acknowledged: [{cmd, t}]
+function sendCmd(c, quiet) {
+  if (VIEW && c.cmd !== 'CMD_ESTOP') return 0;  // a viewer's heartbeat would keep the boat armed after the pilot left
+  c = { ...c, timestamp: Date.now() };
+  const txt = JSON.stringify(c);
+  if (sim) {
+    const e = simCommand(sim, c);
+    queueMicrotask(() => cmdResult(c.cmd, c.timestamp, e));  // after the caller has noted the timestamp returned below
+  }
+  else if (ws && ws.readyState === WebSocket.OPEN) ws.send(txt);
+  else { if (!quiet) log('ERR', 'Not sent, no link: ' + txt); return 0; }
+  if (!quiet) log('TX', txt);
+  if (c.cmd !== 'CMD_HEARTBEAT') pending.push({ cmd: c.cmd, t: c.timestamp });
+  return c.timestamp;  // truthy: sent
+}
+// The vessel echoes the timestamp of the last command it handled, in order, so that acknowledges every earlier one too.
+// Anything still unanswered after 4 s gets a warning instead of a silent wait.
+function checkPending(ackT) {
+  if (num(ackT) && ackT > 0) pending = pending.filter(p => p.t > ackT);
+  const late = pending.filter(p => Date.now() - p.t > 4000);
+  if (!late.length) return;
+  pending = pending.filter(p => !late.includes(p));
+  late.forEach(p => {
+    if (p.t === fenceSentT && !fenceRes) { fenceRes = 'no answer'; renderFence(); }
+    if (p.t === routeSentT && !routeRes) { routeRes = 'no answer'; renderRoute(); }
+  });
+  log('ERR', `No answer from the vessel to ${[...new Set(late.map(p => p.cmd))].join(', ')} after 4 s.` +
+    (sim ? '' : ' Nothing is replying through Node-RED: power the rig, or switch on Node-RED\'s fake rig to test.'));
+}
+function connect() {
+  const url = $('wsUrl').value.trim();
+  if (!/^wss?:\/\/\S+$/.test(url)) return log('ERR', 'The URL must start with ws:// or wss://');
+  stopSim(); wantWs = true; resetVessel(); openWs(url); refreshHeader();
+}
+function openWs(url) {
+  clearTimeout(wsTimer);
+  let sock;
+  try { sock = new WebSocket(url); } catch (e) { log('ERR', 'WebSocket: ' + e.message); wantWs = false; return refreshHeader(); }
+  ws = sock;
+  sock.onopen = () => { wsWasOpen = true; log('SYS', 'Connected to ' + url); refreshHeader(); };
+  sock.onmessage = e => {
+    let o;
+    try { o = JSON.parse(e.data); } catch { return log('ERR', 'RX is not JSON: ' + String(e.data).slice(0, 120)); }
+    if (o && typeof o === 'object' && !Array.isArray(o)) onTelemetry(o);
+  };
+  sock.onclose = () => {
+    if (ws !== sock) return;
+    ws = null;
+    if (wsWasOpen) log('SYS', 'Link lost, retrying every 2.5 s');
+    wsWasOpen = false;
+    if (wantWs) wsTimer = setTimeout(() => wantWs && openWs(url), 2500);
+    refreshHeader();
+  };
+}
+// Viewer link: MQTT over WebSocket. ws becomes a stand-in with readyState and send, so the rest works unchanged.
+function viewConnect() {
+  wantWs = true; ws = { readyState: WebSocket.CONNECTING, send() {} }; refreshHeader();
+  const lib = document.createElement('script');
+  lib.src = 'https://unpkg.com/mqtt@5.15.0/dist/mqtt.min.js';
+  lib.onerror = () => log('ERR', 'Could not load the MQTT library from unpkg.com: check the internet, then reload.');
+  lib.onload = () => {
+    const c = mqtt.connect(VIEW_BROKER, { reconnectPeriod: 2500, connectTimeout: 8000 });
+    ws.send = txt => c.publish(VIEW + '/cmd', txt, { qos: 1 });
+    c.on('connect', () => {
+      c.subscribe(VIEW + '/telem');
+      ws.readyState = WebSocket.OPEN; log('SYS', `Watching ${VIEW} via ${VIEW_BROKER}`); refreshHeader();
+    });
+    c.on('close', () => {
+      if (ws.readyState === WebSocket.OPEN) log('SYS', 'Link lost, retrying every 2.5 s');
+      ws.readyState = WebSocket.CONNECTING; refreshHeader();
+    });
+    c.on('message', (t, b) => {
+      let o;
+      try { o = JSON.parse(b.toString()); } catch { return; }
+      if (o && typeof o === 'object' && !Array.isArray(o)) onTelemetry(o);
+    });
+  };
+  document.head.append(lib);
+}
+function disconnect() {
+  wantWs = false; clearTimeout(wsTimer);
+  if (ws) { const s = ws; ws = null; s.close(); log('SYS', 'Disconnected'); }
+  wsWasOpen = false; refreshHeader();
+}
+function startSim() {
+  disconnect(); resetVessel();
+  sim = simCreate(DEMO.lat, DEMO.lon);
+  log('SYS', `Simulator running at ${fmtLat(DEMO.lat)} ${fmtLon(DEMO.lon)}. Drag the boat on the chart to move it and set home there.`);
+  let last = performance.now(), n = 0;
+  simTimer = setInterval(() => {
+    const now = performance.now();
+    simStep(sim, Math.min((now - last) / 1000, 0.2)); last = now;
+    if (++n % 2 === 0) onTelemetry(simTelemetry(sim));  // physics 20 Hz, telemetry 10 Hz
+  }, 50);
+  refreshHeader();
+  if (AUTO_DEMO) demoMission(DEMO);
+}
+function stopSim() {
+  if (!sim) return;
+  clearInterval(simTimer); sim = null; syncShipDrag();
+  log('SYS', 'Simulator stopped'); refreshHeader();
+}
+function demoMission(p) {
+  // example keep-in area (pretend water around the route), then the route
+  [[-0.0005, -0.0014], [-0.0006, 0.0006], [-0.0002, 0.0014], [0.0008, 0.0016], [0.0017, 0.0013], [0.0019, 0.0001],
+   [0.0018, -0.0012], [0.0010, -0.0018], [0.0001, -0.0019]].forEach(([a, b]) => addFencePt({ lat: p.lat + a, lng: p.lon + b }));
+  $('btnFenceUp').click();
+  [[0.0011, 0.0009], [0.0013, -0.0008], [0.0002, -0.0012], [0.0001, 0.0002]].forEach(([a, b]) => addWp({ lat: p.lat + a, lng: p.lon + b }));
+  log('SYS', 'Example mission: keep-in area and 4 waypoints, armed and started automatically');
+  spHdg.value = 45; spSpd.value = 2.5; showSetpoints();
+  sendCmd({ cmd: 'CMD_SETPOINT', target_heading: 45, target_speed: 2.5 });
+  uploadRoute();
+  sendCmd({ cmd: 'CMD_ARM', armed: true });
+  sendCmd({ cmd: 'CMD_START_MISSION' });
+}
+// One source switch: SIMULATOR or LIVE WS. Clicking the active one turns it off.
+$('btnSim').onclick = () => sim ? stopSim() : startSim();
+$('btnLive').onclick = () => wantWs ? disconnect() : connect();
+setInterval(() => sendCmd({ cmd: 'CMD_HEARTBEAT', t: Date.now() }, true), 1000);  // quiet: a no-op without a link
+
+// ---- commands ----
+function estop() {
+  sendCmd({ cmd: 'CMD_ESTOP' });
+  const b = $('btnEstop'); b.classList.remove('flash'); void b.offsetWidth; b.classList.add('flash');
+}
+$('btnEstop').onclick = estop;
+$('btnArm').onclick = () => sendCmd({ cmd: 'CMD_ARM', armed: T.armed !== true });
+$('btnHome').onclick = () => sendCmd({ cmd: 'CMD_SET_HOME', lat: +lastPos.lat.toFixed(7), lon: +lastPos.lon.toFixed(7) });  // disabled until lastPos
+$('modeBtns').addEventListener('click', e => { const m = e.target.closest('button')?.dataset.mode; if (m) sendCmd({ cmd: 'CMD_MODE', mode: m }); });
+const spHdg = $('spHdg'), spSpd = $('spSpd');
+function showSetpoints() {
+  $('spHdgV').textContent = fmt3(+spHdg.value);
+  $('spSpdV').textContent = (+spSpd.value).toFixed(1);
+  $('spSpdKn').textContent = (spSpd.value * KN).toFixed(1);
+}
+spHdg.oninput = spSpd.oninput = () => { showSetpoints(); render(); };  // HDG HOLD: the compass TARGET follows the slider
+$('btnSetpoint').onclick = () => sendCmd({ cmd: 'CMD_SETPOINT', target_heading: +spHdg.value, target_speed: +spSpd.value });
+const typing = el => el && (el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || (el.tagName === 'INPUT' && !['range', 'checkbox'].includes(el.type)));
+addEventListener('keydown', e => {
+  if (e.code !== 'Space' || typing(e.target)) return;
+  e.preventDefault();  // also stops Space from clicking a focused button
+  if (!e.repeat) estop();
+});
+addEventListener('keyup', e => { if (e.code === 'Space' && !typing(e.target)) e.preventDefault(); });
+
+// ---- telemetry ----
+let T = {}, lastPos = null, firstFix = true, lastRx = 0, rxTimes = [], lastRxLog = 0, ackKey = '', lastHb = null, rtt = null;
+let wh = 0, lastPowerT = 0, tripM = 0, lastTripT = 0, shipAng = 0, roseAng = 0, slidersSynced = false;
+let tgtHdg = null;  // compass TARGET: bearing to the active WP / home, the slider in HDG HOLD, guidance heading in LOITER
+const linkLive = () => lastRx > 0 && performance.now() - lastRx < 2000;
+function resetTrip() { wh = 0; lastPowerT = 0; tripM = 0; lastTripT = 0; }
+function resetVessel() {
+  T = {}; lastPos = null; firstFix = true; lastRx = 0; rxTimes = []; ackKey = ''; lastHb = null; rtt = null; slidersSynced = false; pending = [];
+  routeDirty(); fenceSentT = 0; fenceRes = '';  // a different vessel now: nothing has been uploaded to it yet
+  resetTrip(); trace.length = 0;
+  trail.setLatLngs([]); map.removeLayer(ship); map.removeLayer(homeMk); map.removeLayer(guideLbl); toTarget.setLatLngs([]);
+  render();
+}
+function onTelemetry(o) {
+  const now = performance.now();
+  lastRx = now; rxTimes.push(now);
+  T = o;
+  if (now - lastRxLog > 500) { log('RX', JSON.stringify(o, (k, v) => typeof v === 'number' ? +v.toFixed(6) : v)); lastRxLog = now; }
+  if (validLatLon(o.lat, o.lon) && o.fix !== false) {
+    lastPos = { lat: o.lat, lon: o.lon };
+    const ll = [o.lat, o.lon];
+    if (!map.hasLayer(ship)) { ship.addTo(map); syncShipDrag(); }
+    if (!shipDragging) ship.setLatLng(ll);
+    const pts = trail.getLatLngs(), tail = pts[pts.length - 1];
+    if (!tail || distBrg({ lat: tail.lat, lon: tail.lng }, lastPos).d > 1) {
+      trail.addLatLng(ll);
+      const max = +$('trailLen').value;
+      if (pts.length > max) trail.setLatLngs(pts.slice(-max));
+    }
+    if (firstFix) { map.setView(ll, Math.max(map.getZoom(), 16)); firstFix = false; renderRoute(); }
+    else if (follow && !shipDragging) map.panTo(ll, { animate: false });
+  }
+  if (Array.isArray(o.home) && validLatLon(o.home[0], o.home[1])) { homeMk.setLatLng(o.home); if (!map.hasLayer(homeMk)) homeMk.addTo(map); }
+  if (num(o.voltage) && num(o.current)) {
+    if (lastPowerT) wh += o.voltage * o.current * Math.min(now - lastPowerT, 1000) / 3.6e6;
+    lastPowerT = now;
+  }
+  if (num(o.speed) && o.fix !== false) {  // trip distance = integrated SOG: GPS jitter at rest adds nothing
+    if (lastTripT) tripM += o.speed * Math.min(now - lastTripT, 1000) / 1000;
+    lastTripT = now;
+  }
+  if (!slidersSynced && num(o.target_heading) && num(o.target_speed)) {  // start the sliders from what the vessel holds
+    spHdg.value = Math.round(wrap360(o.target_heading)) % 360; spSpd.value = clamp(o.target_speed, 0, SPEED_MAX); showSetpoints();
+    slidersSynced = true;
+  }
+  if (num(o.hb) && o.hb !== lastHb) { lastHb = o.hb; rtt = Date.now() - o.hb; }
+  checkPending(o.ack_t);
+  if (typeof o.ack === 'string' && o.ack) {
+    const key = `${o.ack}|${o.ack_t}|${o.err || ''}`;
+    if (key !== ackKey) {
+      cmdResult(o.ack, o.ack_t, o.err || '');
+      const fresh = ackKey !== '' || (num(o.ack_t) && Date.now() - o.ack_t < 10000);  // skip a stale result seen on connect
+      ackKey = key;
+      if (fresh) {
+        const ms = num(o.ack_t) && o.ack_t > 0 ? ` · ${Date.now() - o.ack_t} ms` : '';
+        if (o.ack === 'FAILSAFE') log('ERR', 'FAILSAFE: ' + o.err);
+        else o.err ? log('ERR', `${o.ack} rejected: ${o.err}${ms}`) : log('ACK', `${o.ack} accepted${ms}`);
+      }
+    }
+  }
+  const act = o.mode === 'MISSION' && num(o.active_wp) ? o.active_wp : 0;
+  if (act !== activeWp) { activeWp = act; renderRoute(); }
+  render();
+  tracePush(o, now);
+  if (rec) recRow(o);
+}
+function render() {
+  const o = T, g = k => num(o[k]) ? o[k] : null;
+  const h = g('heading');
+  if (h !== null) {
+    shipAng += wrap180(h - shipAng);
+    const el = ship.getElement()?.querySelector('.ship-rot');
+    if (el) el.style.transform = `rotate(${shipAng}deg)`;
+    roseAng += wrap180(-h - roseAng);
+    $('roseLayer').style.transform = `rotate(${roseAng}deg)`;
+  }
+  $('cogNeedle').style.display = g('cog') === null ? 'none' : '';
+  $('cogNeedle').setAttribute('transform', `rotate(${g('cog') ?? 0})`);
+  $('vHdg').textContent = fmt3(h) + '°';
+  $('vCog').textContent = fmt3(g('cog')) + '°';
+  const rud = g('rudder'), f = $('rudFill');
+  $('vRud').textContent = rud === null ? '--°' : `${Math.abs(rud).toFixed(1)}° ${rud > 0.05 ? 'STBD' : rud < -0.05 ? 'PORT' : 'MID'}`;
+  const pct = clamp((rud ?? 0) / RUDDER_MAX, -1, 1) * 50;
+  f.style.left = (pct >= 0 ? 50 : 50 + pct) + '%'; f.style.width = Math.abs(pct) + '%';
+  f.style.background = pct >= 0 ? 'var(--em)' : 'var(--cr)';
+
+  const sog = g('speed');
+  $('vSog').innerHTML = sog === null ? '--' : `${(sog * KN).toFixed(1)} <small>kn</small> ${sog.toFixed(2)} <small>m/s</small>`;
+  $('vRate').innerHTML = g('yaw_rate') === null ? '--' : `${fmtS(o.yaw_rate)} <small>°/s</small>`;
+  $('vLat').textContent = fmtLat(lastPos?.lat); $('vLon').textContent = fmtLon(lastPos?.lon);
+  $('vGps').innerHTML = o.fix === false ? '<span style="color:var(--cr)">NO FIX</span>' : g('sats') === null ? '--' : `${o.sats} <small>sats</small>`;
+  let tgt = null;
+  if (o.mode === 'MISSION' && activeWp && route[activeWp - 1]) { tgt = route[activeWp - 1]; $('vWp').textContent = 'WP' + activeWp; }
+  else if (o.mode === 'RTH' && Array.isArray(o.home)) { tgt = { lat: o.home[0], lon: o.home[1] }; $('vWp').textContent = 'HOME'; }
+  else $('vWp').textContent = '--';
+  $('kTo').textContent = o.mode === 'RTH' ? 'To' : 'To WP';
+  const tb = tgt && lastPos ? distBrg(lastPos, tgt) : null;
+  $('vDtw').textContent = tb ? fmtDist(tb.d) : '--';
+  $('vBtw').textContent = tb ? fmt3(tb.brg) + '°' : '--';
+  toTarget.setLatLngs(tb ? [[lastPos.lat, lastPos.lon], [tgt.lat, tgt.lon]] : []);
+  if (tb) {
+    guideLbl.setLatLng([(lastPos.lat + tgt.lat) / 2, (lastPos.lon + tgt.lon) / 2]);
+    if (!map.hasLayer(guideLbl)) guideLbl.addTo(map);
+    guideLbl.getElement().firstChild.textContent = `${$('vWp').textContent} ${fmt3(tb.brg)}° · ${fmtDist(tb.d)}`;
+  } else if (map.hasLayer(guideLbl)) map.removeLayer(guideLbl);
+
+  // Compass TARGET follows whatever has authority over the heading right now
+  const guided = o.mode === 'MISSION' || o.mode === 'RTH';
+  tgtHdg = guided ? (tb ? tb.brg : null) : o.mode === 'HEADING_HOLD' ? +spHdg.value : o.mode === 'LOITER' && num(o.psi_d) ? o.psi_d : null;
+  $('tgtBug').style.display = tgtHdg === null ? 'none' : '';
+  $('tgtBug').setAttribute('transform', `rotate(${tgtHdg ?? 0})`);
+  $('vTgt').textContent = fmt3(tgtHdg) + '°';
+  $('spSec').classList.toggle('is-overridden', guided);
+  spHdg.disabled = spSpd.disabled = guided;
+  $('spTag').hidden = $('spNote').hidden = !guided;
+  if (guided) $('spNote').textContent = `${o.mode === 'RTH' ? 'Return-to-home' : 'Mission'} guidance is steering to ${$('vWp').textContent}. The sliders apply again in HDG HOLD.`;
+  const unsent = !guided && num(o.target_heading) && num(o.target_speed) &&
+    (Math.round(wrap360(o.target_heading)) % 360 !== +spHdg.value || Math.abs(o.target_speed - spSpd.value) > 0.05);
+  const sp = $('btnSetpoint');
+  sp.disabled = guided; sp.classList.toggle('is-pending', unsent);
+  sp.textContent = unsent ? 'Send setpoints · not sent yet' : 'Send setpoints';
+  const fd = g('fence_d'), fm = num(o.fence_m) ? o.fence_m : fenceMargin();
+  $('vShore').innerHTML = fd === null ? '--' : `${Math.abs(fd).toFixed(0)} <small>m</small> ${fd < 0 ? 'ON LAND' : fd < fm ? 'inside the margin' : 'clear'}`;
+  $('vShore').style.color = fd === null ? '' : fd < fm ? 'var(--cr)' : fd < fm + 10 ? 'var(--am)' : '';
+  const x = g('xte');
+  $('vXte').innerHTML = x === null || o.mode !== 'MISSION' ? '--' : `${Math.abs(x).toFixed(1)} <small>m</small> ${x >= 0 ? 'STBD' : 'PORT'} of track`;
+  $('vXte').style.color = x !== null && o.mode === 'MISSION' && Math.abs(x) > 10 ? 'var(--am)' : '';
+
+  const V = g('voltage'), A = g('current');
+  $('vVolt').innerHTML = V === null ? '--' : `${V.toFixed(2)} <small>V</small>`;
+  $('vAmp').innerHTML = A === null ? '--' : `${A.toFixed(2)} <small>A</small>`;
+  $('vWatt').innerHTML = V === null || A === null ? '--' : `${(V * A).toFixed(0)} <small>W</small>`;
+  $('vWh').innerHTML = lastPowerT ? `${wh.toFixed(2)} <small>Wh</small>` : '--';
+  $('vTrip').textContent = lastTripT ? fmtDist(tripM) : '--';
+  $('vEff').innerHTML = lastPowerT && tripM >= 20 ? `${(wh / tripM * 100).toFixed(3)} <small>Wh / 100 m</small>` : '-- <small>Wh / 100 m</small>';
+  $('vMotor').innerHTML = g('motor') === null ? '--' : `${o.motor > 0 ? '+' : ''}${Math.round(o.motor)} <small>%</small>`;
+  $('vStm').innerHTML = typeof o.stm_en !== 'boolean' ? '--' : o.stm_en ? '<span style="color:var(--em)">ENABLED</span>'
+    : o.stm_stop ? '<span style="color:var(--cr)">LOCAL STOP</span>' : 'SAFE';
+
+  const roll = g('roll'), pitch = g('pitch');
+  $('vRoll').textContent = roll === null ? '--' : fmtS(roll) + '°';
+  $('vPitch').textContent = pitch === null ? '--' : fmtS(pitch) + '°';
+  $('adiHorizon').setAttribute('transform', `rotate(${-(roll ?? 0)}) translate(0 ${clamp(pitch ?? 0, -40, 40) * 2})`);
+  updateControls();
+}
+function updateControls() {
+  const armed = T.armed === true;
+  const a = $('btnArm'); a.textContent = armed ? 'Disarm' : 'Arm'; a.classList.toggle('is-armed', armed);
+  document.querySelectorAll('#modeBtns button').forEach(b => {
+    b.disabled = b.dataset.mode !== 'MANUAL' && !armed;
+    b.classList.toggle('on', b.dataset.mode === T.mode);
+  });
+  $('btnStart').disabled = !armed || !routeUploaded || !route.length;
+  $('btnHome').disabled = !lastPos || !linkLive();
+  $('armHint').textContent = armed ? 'Armed: the vessel acts on mode and mission commands. Space = E-STOP.' : 'Disarmed: autonomous modes and mission start are locked.';
+}
+// Link health: packet rate and age of the last packet. Green up to 1.5 s, amber to 5 s, red beyond.
+function refreshHeader() {
+  const live = linkLive(), now = performance.now(), age = now - lastRx;
+  rxTimes = rxTimes.filter(t => now - t < 1000);
+  let t, c;
+  if (!sim && !wantWs) [t, c] = ['NO LINK', 'b-off'];
+  else if (!sim && !(ws && ws.readyState === WebSocket.OPEN)) [t, c] = ['CONNECTING', 'b-warn b-pulse'];
+  else if (!lastRx) [t, c] = ['NO DATA YET', 'b-warn'];
+  else [t, c] = [`${rxTimes.length.toFixed(1)} Hz · ${age < 10000 ? Math.round(age) + ' ms' : Math.round(age / 1000) + ' s'}`,
+                 age <= 1500 ? 'b-ok' : age <= 5000 ? 'b-warn' : 'b-off'];
+  const hb = $('linkHealth'); hb.textContent = t; hb.className = 'badge ' + c;
+  $('btnSim').classList.toggle('on', !!sim); $('btnSim').setAttribute('aria-pressed', !!sim);
+  $('btnLive').classList.toggle('on', wantWs); $('btnLive').setAttribute('aria-pressed', wantWs);
+  $('wsUrl').disabled = wantWs;
+  const ac = $('armChip'), mc = $('modeChip');
+  ac.textContent = !live ? 'ARM --' : T.armed ? 'ARMED' : 'SAFE';
+  ac.className = 'chip' + (live && T.armed ? ' is-armed' : '');
+  mc.textContent = live && T.mode ? T.mode.replace('_', ' ') : 'MODE --';
+  mc.className = 'chip' + (live && T.mode ? ' is-live' : '');
+  $('srcTag').textContent = sim ? 'sim' : live ? 'vessel' : lastRx ? 'stale' : 'no data';
+  $('vHz').innerHTML = `${rxTimes.length.toFixed(1)} <small>Hz</small>`;
+  $('vAge').innerHTML = lastRx ? `${Math.round(now - lastRx)} <small>ms</small>` : '--';
+  $('vAge').style.color = lastRx && !live ? 'var(--am)' : '';
+  $('vRtt').innerHTML = rtt === null ? '--' : `${rtt} <small>ms</small>`;
+}
+let slowTick = 0;
+setInterval(() => {
+  refreshHeader(); updateControls(); updRec(); renderFence(); checkPending();
+  traceDirty = true;  // keeps the trace scrolling, so a silent link shows as a flat gap
+  if (++slowTick % 4 === 0 && route.length) renderRoute();
+}, 250);
+$('btnTrip').onclick = () => { resetTrip(); render(); log('SYS', 'Trip energy and distance reset'); };
+
+// ---- guidance trace: XTE and rudder over the last 30 s ----
+// Two strips on one time axis, each with its own scale (never one chart with two y-axes). Rudder is fixed at
+// +-35 deg so chatter amplitude compares across runs; XTE picks the smallest of 5/10/20/50/100/200 m that fits.
+const TRACE_S = 30, trace = [];
+const cv = $('trace'), cx = cv.getContext('2d');
+const cssVar = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const TC = { xte: '#0e9fbd', rud: '#d55181', ink: cssVar('--ink'), mute: cssVar('--mute'), zero: cssVar('--edge-hi'),
+             well: cssVar('--well'), hair: cssVar('--edge') };  // series pair validated for CVD on the well surface
+let traceDirty = true, traceHover = null;
+function tracePush(o, now) {
+  trace.push({ t: now, xte: o.mode === 'MISSION' && num(o.xte) ? o.xte : null, rud: num(o.rudder) ? o.rudder : null });
+  while (trace.length && now - trace[0].t > TRACE_S * 1000) trace.shift();
+  traceDirty = true;
+}
+cv.addEventListener('pointermove', e => { const b = cv.getBoundingClientRect(); traceHover = e.clientX - b.left; traceDirty = true; });
+cv.addEventListener('pointerleave', () => { traceHover = null; traceDirty = true; });
+function drawTrace() {
+  requestAnimationFrame(drawTrace);
+  if (!traceDirty) return;
+  traceDirty = false;
+  const dpr = devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
+  if (!W || !H) return;
+  if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
+  cx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  cx.clearRect(0, 0, W, H);
+  const now = performance.now(), L = 36, R = 10, AX = 16, HEAD = 16, plotW = W - L - R;
+  const tx = t => L + plotW * (1 - (now - t) / (TRACE_S * 1000));
+  const tOf = x => now - (1 - (x - L) / plotW) * TRACE_S * 1000;
+  let hov = null;
+  if (traceHover !== null && traceHover >= L && traceHover <= L + plotW && trace.length) {
+    const th = tOf(traceHover);
+    hov = trace.reduce((a, s) => Math.abs(s.t - th) < Math.abs(a.t - th) ? s : a);
+  }
+  const maxX = trace.reduce((m, s) => s.xte === null ? m : Math.max(m, Math.abs(s.xte)), 0);
+  const strips = [
+    { k: 'xte', name: 'XTE', unit: ' m', d: 1, col: TC.xte, max: [5, 10, 20, 50, 100, 200].find(v => v >= maxX) ?? 500 },
+    { k: 'rud', name: 'Rudder', unit: '°', d: 1, col: TC.rud, max: RUDDER_MAX },
+  ];
+  const stripH = (H - AX) / strips.length;
+  cx.font = '500 11px "JetBrains Mono", ui-monospace, monospace';
+  cx.textBaseline = 'middle';
+  strips.forEach((st, i) => {
+    const top = i * stripH, y0 = top + HEAD, ph = stripH - HEAD - 4, mid = y0 + ph / 2;
+    const ys = v => mid - clamp(v / st.max, -1, 1) * ph / 2;
+    cx.fillStyle = TC.well; cx.fillRect(L, y0, plotW, ph);
+    cx.strokeStyle = TC.zero; cx.lineWidth = 1;
+    cx.beginPath(); cx.moveTo(L, Math.round(mid) + .5); cx.lineTo(L + plotW, Math.round(mid) + .5); cx.stroke();
+    cx.fillStyle = TC.mute; cx.textAlign = 'right';
+    cx.fillText('+' + st.max, L - 6, y0 + 5); cx.fillText('0', L - 6, mid); cx.fillText('−' + st.max, L - 6, y0 + ph - 5);
+    // series line, broken at missing values and at gaps over 1.5 s
+    cx.strokeStyle = st.col; cx.lineWidth = 2; cx.lineJoin = 'round'; cx.beginPath();
+    let pen = false, prev = null, lastPt = null;
+    for (const s of trace) {
+      const v = s[st.k];
+      if (v === null || (prev && s.t - prev.t > 1500)) pen = false;
+      if (v !== null) { const x = tx(s.t), y = ys(v); pen ? cx.lineTo(x, y) : cx.moveTo(x, y); pen = true; lastPt = [x, y]; }
+      prev = s;
+    }
+    cx.stroke();
+    if (lastPt) {  // emphasized endpoint with a surface ring
+      cx.beginPath(); cx.arc(lastPt[0], lastPt[1], 4, 0, 7); cx.fillStyle = st.col; cx.fill();
+      cx.lineWidth = 2; cx.strokeStyle = TC.well; cx.stroke();
+    }
+    // header: series swatch, name, value (latest, or under the crosshair) in text ink
+    const shown = hov ?? trace[trace.length - 1], val = shown ? shown[st.k] : null;
+    cx.fillStyle = st.col; cx.fillRect(L, top + 7, 12, 2);
+    cx.fillStyle = TC.ink; cx.textAlign = 'left';
+    cx.fillText(`${st.name}  ${val === null || val === undefined ? '--' : fmtS(val, st.d) + st.unit}`, L + 18, top + 8);
+  });
+  // time axis
+  cx.fillStyle = TC.mute; cx.textAlign = 'center';
+  for (const s of [30, 20, 10, 0]) cx.fillText(s ? `−${s} s` : 'now', clamp(L + plotW * (1 - s / TRACE_S), L + 14, L + plotW - 12), H - AX / 2 + 1);
+  if (!trace.length) { cx.textAlign = 'center'; cx.fillText('No telemetry yet', L + plotW / 2, H / 2); }
+  if (hov) {
+    const x = tx(hov.t);
+    cx.strokeStyle = TC.ink; cx.lineWidth = 1; cx.beginPath(); cx.moveTo(Math.round(x) + .5, HEAD); cx.lineTo(Math.round(x) + .5, H - AX); cx.stroke();
+    cx.textAlign = 'right'; cx.fillStyle = TC.ink;
+    cx.fillText(`${((hov.t - now) / 1000).toFixed(1)} s`, W - R, 8);
+  }
+}
+requestAnimationFrame(drawTrace);
+
+// ---- blackbox recorder: telemetry rows in memory, saved as CSV when stopped ----
+const REC_MAX = 360000;  // ponytail: rows live in RAM (~10 h at 10 Hz, ~40 MB); stream to disk if runs get longer
+const REC_COLS = 'timestamp,lat,lon,heading,target_heading,speed,rudder,xte,voltage,current,power_w,energy_wh,mode';
+let rec = null, recStart = null;
+function recRow(o) {
+  const n = (x, d) => num(x) ? x.toFixed(d) : '';
+  const V = num(o.voltage) ? o.voltage : null, A = num(o.current) ? o.current : null, fix = o.fix !== false;
+  rec.push([new Date().toISOString(), fix ? n(o.lat, 7) : '', fix ? n(o.lon, 7) : '', n(o.heading, 1), n(tgtHdg, 1),
+    n(o.speed, 2), n(o.rudder, 1), n(o.xte, 2), n(V, 2), n(A, 2), V !== null && A !== null ? (V * A).toFixed(1) : '',
+    lastPowerT ? wh.toFixed(4) : '', typeof o.mode === 'string' ? o.mode.replace(/[^A-Z_]/g, '') : ''].join(','));
+  if (rec.length >= REC_MAX) { log('SYS', `Recorder full at ${REC_MAX} rows: saving`); stopRec(); }
+}
+function updRec() {
+  $('btnRec').classList.toggle('is-rec', !!rec);
+  $('recLabel').textContent = rec ? `Export CSV · ${rec.length}` : 'Rec log';
+}
+function stopRec() {
+  const rows = rec;
+  rec = null; updRec();
+  if (!rows.length) return log('SYS', 'Recording stopped: no telemetry arrived');
+  const p = v => String(v).padStart(2, '0'), d = recStart;
+  const name = `usv-log-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}.csv`;
+  const csv = REC_COLS + '\n' + rows.join('\n') + '\n';
+  if (PUBLISHED) {  // the shared page can't download: hand the text over instead
+    $('csvName').textContent = name; $('csvText').value = csv; $('csvDlg').showModal();
+    return log('SYS', `Recorded ${rows.length} rows: copy them from the dialog`);
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+  a.download = name; document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  log('SYS', `Saved ${rows.length} rows to ${name}`);
+}
+$('btnRec').onclick = () => {
+  if (rec) return stopRec();
+  rec = []; recStart = new Date(); updRec();
+  log('SYS', 'Recording telemetry: click EXPORT CSV to save');
+};
+$('btnCsvClose').onclick = () => $('csvDlg').close();
+$('btnCsvCopy').onclick = () => navigator.clipboard.writeText($('csvText').value)
+  .then(() => log('SYS', 'CSV copied'))
+  .catch(() => { $('csvText').select(); log('SYS', 'Copy blocked here: the text is selected, press Ctrl+C'); });
+
+$('btnPause').onclick = e => { conPaused = !conPaused; e.target.classList.toggle('on', conPaused); };
+$('btnConClr').onclick = () => conEl.replaceChildren();
+
+// ---- protocol modal ----
+(function buildProtocol() {
+  const tx = [
+    ['CMD_ARM', { armed: true }, 'Arm or disarm. Disarm also drops to MANUAL.'],
+    ['CMD_ESTOP', {}, 'Cut throttle, disarm, MANUAL. Space bar.'],
+    ['CMD_SET_HOME', { lat: 13.6513, lon: 100.4964 }, 'Return-to-home point.'],
+    ['CMD_MODE', { mode: 'HEADING_HOLD' }, MODES.join(', ') + '. Not MANUAL needs ARM.'],
+    ['CMD_SETPOINT', { target_heading: 45, target_speed: 2.5 }, 'Heading 0-359 deg true, speed m/s.'],
+    ['CMD_UPLOAD_MISSION', { waypoints: [{ seq: 1, lat: 13.6524, lon: 100.4973 }] }, `Up to ${MAX_WPS} waypoints. [] clears.`],
+    ['CMD_START_MISSION', {}, 'Fly the uploaded mission from WP1.'],
+    ['CMD_UPLOAD_FENCE', { points: [{ lat: 13.6508, lon: 100.4950 }, { lat: 13.6507, lon: 100.4970 }, { lat: 13.6532, lon: 100.4965 }], margin: 20 },
+      `Keep-in area (the water): 3-${MAX_FENCE} corners, [] removes it. The vessel refuses waypoints, home and steering modes within margin m of its edge, and turns back if it gets there.`],
+    ['CMD_HEARTBEAT', { t: 1733560000000 }, 'Every 1 s. The vessel disarms after 5 s without any message.'],
+  ];
+  $('protoTx').innerHTML = '<tr><th>Command · GCS → vessel</th><th>Example</th><th>Meaning</th></tr>' + tx.map(([c, f, m]) =>
+    `<tr><td><code>${c}</code></td><td><code>${JSON.stringify({ cmd: c, ...f, timestamp: 1733560000000 })}</code></td><td>${m}</td></tr>`).join('');
+  const s = simCreate(DEMO.lat, DEMO.lon); s.noise = 0;
+  const ex = simTelemetry(s);
+  Object.assign(ex, { heading: 44.2, cog: 47.9, speed: 2.41, rudder: -3.5, xte: 1.8, current: 14.9, voltage: 15.9, mode: 'MISSION', armed: true, active_wp: 2, target_speed: 2.5, ack: 'CMD_START_MISSION', ack_t: 1733560000000, hb: 1733560004000 });
+  $('protoRx').textContent = JSON.stringify(ex, (k, v) => typeof v === 'number' ? +v.toFixed(6) : v, 2);
+})();
+$('btnProto').onclick = () => $('proto').showModal();
+$('btnProtoClose').onclick = () => $('proto').close();
+
+showSetpoints(); renderRoute(); render(); refreshHeader();
+if (VIEW) {
+  document.body.classList.add('viewer'); clickMode = 'off';
+  document.querySelector('.brand-s').textContent = 'Surface vessel · view only';
+  viewConnect();
+}
+else log('SYS', AUTO_DEMO ? 'Published copy: Node-RED is out of reach here, so the demo sim runs.' : 'Ready. Connect to Node-RED, or start the Demo Sim to test offline.');
+if (location.hash === '#selftest') {
+  const res = selftest();
+  res.forEach(l => log(l.startsWith('PASS') ? 'ACK' : 'ERR', l));
+  log('SYS', `Self-test: ${res.filter(l => l.startsWith('PASS')).length}/${res.length} passed`);
+}
+if (AUTO_DEMO) startSim();
+</script>
